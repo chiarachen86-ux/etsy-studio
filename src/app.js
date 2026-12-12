@@ -271,6 +271,7 @@ async function syncAnalysis(record,{quiet=false}={}){
  const owner=session?.user.id,documentUrl=record.doc;
  try{
   const payload=await readLatestAnalysis(analysisTarget());
+  if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
   const summary=parseAnalysis(payload,documentUrl);
   const current=db.batches.find(b=>b.id===record.id);
   if(session?.user.id!==owner||!current||current.doc!==documentUrl)throw Error('批次或账号已变化，未同步');
