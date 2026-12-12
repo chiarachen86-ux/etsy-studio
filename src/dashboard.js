@@ -1,0 +1,18 @@
+import {summaryTypes} from './analysis-summary.js';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const number=n=>Number.isInteger(n)&&n>=0?String(n):'未注明';
+export function overviewPanel(db){
+ const sums=db.batches.map(b=>{const ps=db.products.filter(p=>p.batch===b.id),ts=db.tasks.filter(t=>ps.some(p=>p.id===t.product)),a=b.sourceSummary?.analysis;return {b,ps,ts,a,planned:ts.length?ts.reduce((s,t)=>s+ +t.planned,0):(a?.plannedTotal??0),done:ts.reduce((s,t)=>s+ +t.done,0)}});
+ const planned=sums.reduce((s,x)=>s+x.planned,0),done=sums.reduce((s,x)=>s+x.done,0),products=sums.reduce((s,x)=>s+(x.ps.length||x.a?.folderCount||0),0);
+ const metrics=[['生产批次',db.batches.length],['产品 / 文件夹',products],['计划图片',planned],['已完成图片',done]];
+ return '<section class="panel recent-production"><h3>最近生产批次</h3><div class="stats overview-stats">'+metrics.map(([label,n])=>'<div class="overview-metric"><div class="stat-label">'+label+'</div><div class="stat-value">'+n+'</div></div>').join('')+'</div>'+sums.sort((a,b)=>b.b.date.localeCompare(a.b.date)).map(({b,ps,a,planned,done})=>{
+ const pc=planned?Math.round(done/planned*100):0;
+ let html='<article class="batch"><div class="row"><b>'+esc(b.name)+'</b>'+((b.sourceType||'document')==='document'&&b.doc?'<button class="btn" data-action="sync-analysis" data-id="'+esc(b.id)+'">同步最新需求</button>':'')+'</div><div class="bar"><span style="width:'+Math.min(pc,100)+'%"></span></div><div class="row muted"><span>'+ps.length+' 个已建产品 · '+planned+' 张计划</span><span>已完成 '+done+'/'+planned+'</span></div>';
+ if(a){
+  html+='<div class="row analysis-meta"><strong>最新需求 · '+number(a.folderCount)+' 个文件夹</strong><span class="muted">同步于 '+esc(new Date(a.syncedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</span></div>';
+  if(a.folders?.length)html+='<div class="folder-links">'+a.folders.map(f=>f.url&&/^https:\/\/drive\.google\.com\//.test(f.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(f.url)+'">'+esc(f.name)+'</a>':'<span>'+esc(f.name)+'</span>').join('')+'</div>';
+  html+='<div class="tablewrap"><table class="analysis-counts"><thead><tr><th>图片类型</th><th>需求计划</th><th>已有文件</th></tr></thead><tbody>'+summaryTypes.map(type=>'<tr><td>'+type+'</td><td>'+number(a.types?.[type]?.planned)+'</td><td>'+number(a.types?.[type]?.existing)+'</td></tr>').join('')+'<tr><td><strong>合计</strong></td><td>'+number(a.plannedTotal)+'</td><td>'+number(a.existingTotal)+'</td></tr></tbody></table></div><p class="muted">已有文件数量来自 ChatGPT 最新分析，不等同于质检完成。未明确列出的类型显示“未注明”。</p>'+(a.warnings||[]).map(w=>'<p class="notice">'+esc(w)+'</p>').join('');
+ }else html+='<p class="muted">尚未同步需求统计。打开指定 ChatGPT 对话后，点击“同步最新需求”。</p>';
+ return html+'</article>';
+ }).join('')+(sums.length?'':'<p class="empty">暂无生产批次</p>')+'</section>';
+}

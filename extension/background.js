@@ -38,6 +38,17 @@ async function queue(input,sender){
 
 }
 async function handle(message,sender){
+ if(message.type==='READ_ANALYSIS'){
+  if(!permittedSender(sender))throw Error('只接受当前工作台读取需求分析');
+  const target=canonicalTarget(message.target);
+  const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'});
+  const tab=tabs.find(t=>{try{return canonicalTarget(t.url)===target}catch{return false}});
+  if(!tab)throw Error('请先在当前 Chrome 配置打开指定 ChatGPT 对话');
+  const results=await chrome.scripting.executeScript({target:{tabId:tab.id},files:['analysis-reader.js']});
+  if(canonicalTarget((await chrome.tabs.get(tab.id)).url)!==target)throw Error('对话地址已变化，未读取');
+  const data=results[0]?.result;if(!data||data.error)throw Error(data?.error||'没有读取到最新分析');
+  return {ok:true,data};
+ }
  if(message.type==='QUEUE')return queue(message.job,sender);
  const all=await jobs();let target;try{target=canonicalTarget(sender.url)}catch{throw Error('不是配置的 ChatGPT 对话')}
  const job=Object.values(all).find(j=>j.tabId===sender.tab?.id&&j.target===target&&['queued','preparing','clicked'].includes(j.state));if(!job)return {ok:false,error:'没有等待处理的交接'};

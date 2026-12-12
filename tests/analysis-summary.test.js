@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parseAnalysis} from '../src/analysis-summary.js';
+import {overviewPanel} from '../src/dashboard.js';
+const doc='https://docs.google.com/document/d/example/edit';
+function fixture(){return {userLinks:[doc+'?tab=t.0'],text:'原文档没有明确规定出图数量，以下为建议配置。',tables:[
+ {heading:'产品品类及文件夹',rows:[['序号','产品品类','文案数量','文件夹'],['1','A','10条','已存在'],['2','B','10条','已存在']],links:[{row:1,column:3,url:'https://drive.google.com/drive/folders/folder-a'},{row:2,column:3,url:'https://drive.google.com/drive/folders/folder-b'}]},
+ {heading:'图片制作需求',rows:[['图片类型','每个品类','2个品类合计'],['原图','10张','20张'],['单个产品场景图','8张','16张'],['2个产品场景图','4张','8张'],['植物选择图','1张','2张'],['合计','23张','46张']]},
+ {heading:'现有图片检查结果',rows:[['图片类型','A','B'],['原图','10','🔴 7'],['场景图','12','12'],['植物选择图','1','0'],['合计','23','19']]}
+ ]}}
+test('separates plans and existing files, aggregates scene variants and preserves unknowns',()=>{const a=parseAnalysis(fixture(),doc);assert.equal(a.folderCount,2);assert.equal(a.folders[1].name,'B');assert.equal(a.types['原图'].planned,20);assert.equal(a.types['原图'].existing,17);assert.equal(a.types['场景图'].planned,24);assert.equal(a.types['场景图'].existing,24);assert.equal(a.types['品种选择图'].planned,null);assert.equal(a.plannedTotal,46);assert.equal(a.existingTotal,42);assert.equal(a.warnings.length,1)});
+test('does not import another document or an unfinished/unstructured response',()=>{assert.throws(()=>parseAnalysis(fixture(),doc.replace('example','other')),/不一致/);assert.throws(()=>parseAnalysis({...fixture(),pending:true},doc),/仍在分析/);assert.throws(()=>parseAnalysis({userLinks:[doc],tables:[]},doc),/没有可识别/)});
+test('overview nests metrics in batch panel and never treats existing files as completed tasks',()=>{const a=parseAnalysis(fixture(),doc),html=overviewPanel({batches:[{id:'b',name:'12.12.26',doc,date:'2026-12-12',sourceSummary:{analysis:a}}],products:[],tasks:[]});assert.ok(html.indexOf('最近生产批次')<html.indexOf('生产批次</div>'));assert.match(html,/已有文件/);assert.match(html,/已完成 0\/46/);assert.match(html,/未注明/);assert.match(html,/2 个文件夹/)});

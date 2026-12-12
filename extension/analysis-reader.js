@@ -1,0 +1,17 @@
+(()=>{
+ const messages=[...document.querySelectorAll('[data-message-author-role]')];
+ const last=messages.at(-1);if(!last||last.getAttribute('data-message-author-role')!=='assistant')return {pending:true};
+ const prior=messages.slice(0,-1).reverse().find(el=>el.getAttribute('data-message-author-role')==='user');
+ if(!prior)return {error:'找不到最新回复对应的需求链接'};
+ if(document.querySelector('button[data-testid="stop-button"],button[aria-label="停止流式传输"],button[aria-label="Stop streaming"]'))return {pending:true};
+ const tables=[...last.querySelectorAll('table')].slice(0,30).map(table=>{
+  const headings=[...last.querySelectorAll('h1,h2,h3,h4')].filter(h=>!!(h.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING));
+  const rows=[...table.querySelectorAll('tr')].slice(0,150),links=[];
+  const values=rows.map((row,r)=>[...row.querySelectorAll('th,td')].slice(0,20).map((cell,c)=>{for(const a of cell.querySelectorAll('a[href]'))links.push({row:r,column:c,url:a.href});return cell.innerText.slice(0,500)}));
+  return {heading:headings.at(-1)?.innerText||'',rows:values,links};
+ });
+ const userLinks=[...prior.querySelectorAll('a[href]')].map(a=>a.href);
+ // Include plain HTTPS URLs when the composer did not turn them into anchors.
+ userLinks.push(...(prior.innerText.match(/https:\/\/[^\s<>]+/g)||[]));
+ return {pending:false,title:last.querySelector('h1,h2,h3')?.innerText||'',text:last.innerText.slice(0,50000),userLinks,tables};
+})();

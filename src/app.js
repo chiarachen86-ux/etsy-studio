@@ -1,4 +1,6 @@
-import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing} from './chat-handoff.js';
+import {parseAnalysis} from './analysis-summary.js';
+import {overviewPanel} from './dashboard.js';
+import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
@@ -31,7 +33,7 @@ function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产�
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
 function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
 function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
-function dash(){let planned=db.tasks.reduce((s,t)=>s+ +t.planned,0),done=db.tasks.reduce((s,t)=>s+ +t.done,0);return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="notice">' + (mode==='cloud'?'云端模式：仅显示当前账号的数据。图片通过 Drive 链接关联；完成数量由你手动记录。':'本地演示：仅保存在当前浏览器，不会自动上传。') + '</div><div class="stats"><div class="card"><div class="stat-label">生产批次</div><div class="stat-value">'+db.batches.length+'</div></div><div class="card"><div class="stat-label">产品数量</div><div class="stat-value">'+db.products.length+'</div></div><div class="card"><div class="stat-label">计划图片</div><div class="stat-value">'+planned+'</div></div><div class="card"><div class="stat-label">已完成图片</div><div class="stat-value">'+done+'</div><div class="muted">'+(planned?Math.round(done/planned*100):0)+'% 完成率</div></div></div><div class="grid2"><section class="panel"><h3>最近生产批次</h3>'+db.batches.map(b=>{let ps=db.products.filter(p=>p.batch===b.id),ts=db.tasks.filter(t=>ps.some(p=>p.id===t.product)),pl=ts.reduce((s,t)=>s+ +t.planned,0),dn=ts.reduce((s,t)=>s+ +t.done,0),pc=pl?Math.round(dn/pl*100):0;return '<div class="batch"><div class="row"><b>'+esc(b.name)+'</b><span class="muted">'+pc+'%</span></div><div class="bar"><span style="width:'+pc+'%"></span></div><div class="row muted"><span>'+ps.length+' 个产品 · '+pl+' 张计划</span><span>'+dn+'/'+pl+'</span></div></div>'}).join("")+'</section><section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
+function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
 function batches(){return head("需求批次","支持需求文档或图片文件夹；批次名称按日期自动生成。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th><th>操作</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td><td>'+((b.sourceType||'document')==='document'&&b.doc?'<button class="link" data-action="analyze-document" data-id="'+esc(b.id)+'">分析需求</button> ':'')+'<button class="link" data-action="edit-batch" data-id="'+esc(b.id)+'">编辑</button> <button class="link" data-action="del" data-kind="batches" data-id="'+esc(b.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
 function products(){return head("产品管理","产品归属于批次，集中管理设计要求和 Drive 素材。",btn("new-product","＋ 新建产品","primary"))+listToolbar("搜索产品名称或类型")+'<div class="tablewrap"><table><thead><tr><th>产品名称</th><th>批次</th><th>类型</th><th>任务数</th><th>Drive 文件夹</th><th>操作</th></tr></thead><tbody>'+db.products.map(p=>'<tr data-search="'+esc((p.name+" "+p.type).toLowerCase())+'"><td><b>'+esc(p.name)+'</b><br><span class="muted">'+esc(p.notes)+'</span></td><td>'+esc(bname(p.batch))+'</td><td>'+esc(p.type)+'</td><td>'+db.tasks.filter(t=>t.product===p.id).length+' 类</td><td>'+(safeUrl(p.folder)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.folder))+'">打开 Drive ↗</a>':'—')+'</td><td><button class="link" data-action="add-task" data-id="'+esc(p.id)+'">加任务</button> <button class="link" data-action="edit-product" data-id="'+esc(p.id)+'">编辑</button> <button class="link" data-action="del" data-kind="products" data-id="'+esc(p.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
@@ -86,6 +88,7 @@ async function persist(kind,r,isEdit){
  }
  if(kind==='batch'&&!isEdit)r.name=batchDateName(r.date);
  const row={...toRow(kind,r),updated_at:now};if(isEdit)delete row.created_at;
+ if(kind==='batch'&&isEdit){const previous=raw.batches.find(b=>b.id===r.id);if(previous&&(previous.doc_url||'')!==(row.doc_url||'')){row.source_summary={...previous.source_summary};delete row.source_summary.analysis;}}
  ops.push({table:tableFor[kind],action:isEdit?'update':'insert',row});
  await apply(ops);
 }
@@ -127,6 +130,7 @@ $('#root').onclick=e=>{
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
  if(a==='save-analysis-target'){run(saveAnalysisTarget);return}
+ if(a==='sync-analysis'){const record=db.batches.find(r=>r.id===i);if(record)run(()=>syncAnalysis(record));return}
  if(a==='analyze-document'){const record=db.batches.find(r=>r.id===i);if(record)run(()=>handoffDocument(record));return}
  if(a.startsWith('new-')){const kind=a.slice(4);if(tableFor[kind])openForm(kind);return}
  if(a.startsWith('edit-')){const kind=a.slice(5),c=Object.keys(kindFor).find(k=>kindFor[k]===kind);if(c)openForm(kind,db[c].find(x=>x.id===i));return}
@@ -218,7 +222,7 @@ function renderFolderPreview(page=0){
 
 let lastAnalysisJob=null;
 function analysisTarget(){return raw.profiles.find(p=>p.user_id===session?.user.id)?.analysis_chat_url||''}
-function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">保存需求文档后，交接扩展会把链接和“帮我分析需求”自动发送到此对话。扩展需要在使用工作台的每台电脑上安装一次。分析结果暂不自动导回工作台。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a></div>'}
+function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">保存需求文档后，交接扩展会把链接和“帮我分析需求”自动发送到此对话。扩展需要在使用工作台的每台电脑上安装一次。分析完成后返回工作台，可自动同步最新需求统计；也可在生产总览点击“同步最新需求”。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a></div>'}
 async function saveAnalysisTarget(){
  const target=chatTarget($('#analysisTarget').value);
  const {error}=await client.from('profiles').update({analysis_chat_url:target,updated_at:new Date().toISOString()}).eq('user_id',session.user.id);if(error)throw error;await loadCloud();msg('需求分析对话已保存到当前账号');
@@ -246,6 +250,7 @@ window.addEventListener('message',event=>{
  const {state,error}=event.data;
  const text=state==='sent'?'已确认：文档链接和“帮我分析需求”已发送到指定 ChatGPT 对话。':state==='clicked'?'已尝试发送，正在确认对话中的提交结果…':state==='waiting_login'?'等待登录：'+error:state==='error'?'未发送：'+error:state==='uncertain'?'发送状态待核对：'+error:'扩展正在处理交接…';
  $('#analysisMessage').textContent=text;
+ if(state==='sent')scheduleAnalysisSync(lastAnalysisJob.batchId);
 });
 
 let bridgeConnected=null,bridgeProbeRunning=false;
@@ -258,3 +263,28 @@ async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeR
 $('#checkBridge').onclick=checkBridgeConnection;
 window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);
+
+let syncingAnalysis=false;
+async function syncAnalysis(record,{quiet=false}={}){
+ if(syncingAnalysis||mode!=='cloud'||!record.doc||record.sourceType==='folder')return;
+ syncingAnalysis=true;
+ const owner=session?.user.id,documentUrl=record.doc;
+ try{
+  const payload=await readLatestAnalysis(analysisTarget());
+  const summary=parseAnalysis(payload,documentUrl);
+  const current=db.batches.find(b=>b.id===record.id);
+  if(session?.user.id!==owner||!current||current.doc!==documentUrl)throw Error('批次或账号已变化，未同步');
+  const previous=current.sourceSummary?.analysis;
+  const comparable=a=>JSON.stringify(a&&({...a,syncedAt:undefined}));
+  if(comparable(previous)===comparable(summary)){if(!quiet)msg('已是最新需求统计');return}
+  await apply([{table:'batches',action:'update',row:{id:record.id,source_summary:{...current.sourceSummary,analysis:summary},updated_at:new Date().toISOString()}}]);
+  draw();if(!quiet)msg('最新需求统计已同步到云端');
+ }catch(e){if(!quiet)throw e}finally{syncingAnalysis=false}
+}
+function scheduleAnalysisSync(batchId,attempt=0){setTimeout(async()=>{
+ const record=db.batches.find(b=>b.id===batchId);if(!record||mode!=='cloud')return;
+ await syncAnalysis(record,{quiet:true});
+ if(attempt<11)scheduleAnalysisSync(batchId,attempt+1);
+},15000)}
+setTimeout(()=>{if(mode==='cloud'){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}},3500);
+window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}});

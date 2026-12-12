@@ -1,0 +1,39 @@
+// Read numeric tables as data; prose never becomes executable instructions.
+export const summaryTypes=['原图','场景图','花语图','植物选择图','尺寸图','字体选择图','品种选择图','照片风格选择图'];
+const clean=s=>String(s??'').replace(/\s+/g,'').trim();
+export function summaryType(value){const s=clean(value);if(/不含原图|合计|总计/.test(s))return null;if(/照片风格|黑白.*彩色/.test(s))return '照片风格选择图';if(/品种选择/.test(s))return '品种选择图';if(/植物选择|选植物择|chooseyourplant/i.test(s))return '植物选择图';if(/字体/.test(s))return '字体选择图';if(/花语/.test(s))return '花语图';if(/尺寸/.test(s))return '尺寸图';if(/场景/.test(s))return '场景图';if(/^原图/.test(s))return '原图';return null}
+export function count(value){const s=clean(value).replace(/[🔴🟢🟡]/gu,'');const m=s.match(/^(\d+)(?:张|个|条)?$/);return m?Number(m[1]):null}
+function docId(value){try{const u=new URL(value);return u.hostname==='docs.google.com'?u.pathname.match(/\/document\/d\/([^/]+)/)?.[1]:u.href.split('#')[0]}catch{return null}}
+export function parseAnalysis(payload,documentUrl){
+ if(!payload||payload.pending)throw Error('ChatGPT 仍在分析，请稍后同步');
+ const expected=docId(documentUrl);if(!expected||!payload.userLinks?.some(u=>docId(u)===expected))throw Error('最新回复对应的文档与该批次不一致，未覆盖统计');
+ const types=Object.fromEntries(summaryTypes.map(t=>[t,{planned:null,existing:null}]));
+ let folders=[],folderCount=null,plannedTotal=null,existingTotal=null,found=false;
+ const warnings=[];
+ for(const table of payload.tables||[]){
+  const rows=table.rows||[],headers=rows[0]?.map(clean)||[];if(rows.length<2)continue;
+  const folderColumn=headers.findIndex(h=>h==='文件夹'||h==='文件夹链接');
+  if(folderColumn>=0){
+   const nameColumn=headers.findIndex(h=>/产品品类|品类名称|产品名称/.test(h));
+   const entries=rows.slice(1).filter(r=>r[folderColumn]&&!/合计|总计/.test(r[0])).map(r=>({name:String(r[nameColumn>=0?nameColumn:0]).slice(0,150),url:(table.links||[]).find(l=>l.row===rows.indexOf(r)&&l.column===folderColumn&&/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(l.url))?.url||''}));
+   if(entries.length){folders=entries;folderCount=entries.length;found=true}
+  }
+  const typeColumn=headers.findIndex(h=>/图片类型|图片名称/.test(h));if(typeColumn<0)continue;
+  const heading=clean(table.heading),isExisting=/现有|已有|检查结果|当前|文件.*统计/.test(heading);
+  const totalColumn=headers.findIndex((h,i)=>i!==typeColumn&&/合计|总数|总量/.test(h));
+  const numericColumns=headers.map((h,i)=>i).filter(i=>i!==typeColumn);
+  const columns=totalColumn>=0?[totalColumn]:/每个品类|每品类/.test(headers.join(''))?numericColumns.slice(-1):numericColumns;
+  const channel=isExisting?'existing':'planned';
+  // A plain two-column quantity table may describe files or a plan; use its heading.
+  for(const row of rows.slice(1)){
+   const label=clean(row[typeColumn]);const ns=columns.map(i=>count(row[i]));if(!ns.length||ns.some(n=>n===null))continue;const n=ns.reduce((a,b)=>a+b,0);
+   if(/^合计$|^总计$|^总数量$/.test(label)){if(channel==='existing')existingTotal=n;else plannedTotal=n;found=true;continue}
+   const type=summaryType(label);if(!type)continue;types[type][channel]=(types[type][channel]??0)+n;found=true;
+  }
+ }
+ if(!found)throw Error('最新回复没有可识别的数量表格，保留原统计');
+ const text=String(payload.text||'');
+ if(folderCount===null){const m=text.match(/文件夹(?:数量|数)[：:\s]*(\d+)\s*个/);if(m)folderCount=+m[1]}
+ if(/建议|推荐配置|没有明确规定/.test(text))warnings.push('计划含 ChatGPT 建议数量，需按实际需求确认');
+ return {version:1,folderCount,folders,types,plannedTotal,existingTotal,warnings,source:'chatgpt',documentUrl,syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'最新需求分析').slice(0,200)};
+}
