@@ -1,7 +1,7 @@
 (()=>{
  const messages=[...document.querySelectorAll('[data-message-author-role]')];
  const last=messages.at(-1);if(!last||last.getAttribute('data-message-author-role')!=='assistant')return {pending:true};
- const prior=messages.slice(0,-1).reverse().find(el=>el.getAttribute('data-message-author-role')==='user');
+ const prior=messages.slice(0,-1).reverse().find(el=>el.getAttribute('data-message-author-role')==='user'&&/https:\/\/docs\.google\.com\/document\/d\//.test(el.innerText));
  if(!prior)return {error:'找不到最新回复对应的需求链接'};
  if(document.querySelector('button[data-testid="stop-button"],button[aria-label="停止流式传输"],button[aria-label="Stop streaming"]'))return {pending:true};
  const tables=[...last.querySelectorAll('table')].slice(0,30).map(table=>{
@@ -13,5 +13,14 @@
  const userLinks=[...prior.querySelectorAll('a[href]')].map(a=>a.href);
  // Include plain HTTPS URLs when the composer did not turn them into anchors.
  userLinks.push(...(prior.innerText.match(/https:\/\/[^\s<>]+/g)||[]));
- return {pending:false,title:last.querySelector('h1,h2,h3')?.innerText||'',text:last.innerText.slice(0,50000),userLinks,tables};
+ const start=messages.indexOf(prior);
+ // A follow-up can refine the same document without repeating its URL. Include
+ // prior tables for that document, then let the final reply override a category.
+ const related=messages.slice(start+1).filter(el=>el.getAttribute('data-message-author-role')==='assistant');
+ const earlier=related.slice(0,-1).flatMap(el=>[...el.querySelectorAll('table')].map(table=>{
+  const headings=[...el.querySelectorAll('h1,h2,h3,h4')].filter(h=>!!(h.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING));
+  const rows=[...table.querySelectorAll('tr')],links=[];
+  return {heading:headings.at(-1)?.innerText||'',rows:rows.map((row,r)=>[...row.querySelectorAll('th,td')].map((cell,c)=>{for(const a of cell.querySelectorAll('a[href]'))links.push({row:r,column:c,url:a.href});return cell.innerText.slice(0,500)})),links};
+ }));
+ return {pending:false,title:last.querySelector('h1,h2,h3')?.innerText||'',text:related.map(el=>el.innerText).join('\n').slice(-50000),userLinks,tables:[...earlier,...tables].slice(-40)};
 })();

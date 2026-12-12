@@ -1,7 +1,7 @@
 // Read numeric tables as data; prose never becomes executable instructions.
-export const summaryTypes=['原图','场景图','花语图','植物选择图','尺寸图','字体选择图','品种选择图','照片风格选择图'];
+export const summaryTypes=['原图','场景图','花语图','植物选择图','尺寸图','字体选择图','品种选择图'];
 const clean=s=>String(s??'').replace(/\s+/g,'').trim();
-export function summaryType(value){const s=clean(value);if(/不含原图|合计|总计/.test(s))return null;if(/照片风格|黑白.*彩色/.test(s))return '照片风格选择图';if(/品种选择/.test(s))return '品种选择图';if(/植物选择|选植物择|chooseyourplant/i.test(s))return '植物选择图';if(/字体/.test(s))return '字体选择图';if(/花语/.test(s))return '花语图';if(/尺寸/.test(s))return '尺寸图';if(/场景/.test(s))return '场景图';if(/^原图/.test(s))return '原图';return null}
+export function summaryType(value){const s=clean(value);if(/不含原图|合计|总计/.test(s))return null;if(/照片风格|黑白.*彩色/.test(s))return null;if(/品种选择/.test(s))return '品种选择图';if(/植物选择|选植物择|chooseyourplant/i.test(s))return '植物选择图';if(/字体/.test(s))return '字体选择图';if(/花语/.test(s))return '花语图';if(/尺寸/.test(s))return '尺寸图';if(/场景/.test(s))return '场景图';if(/^原图/.test(s))return '原图';return null}
 export function count(value){const s=clean(value).replace(/[🔴🟢🟡]/gu,'');const m=s.match(/^(\d+)(?:张|个|条)?$/);return m?Number(m[1]):null}
 function docId(value){try{const u=new URL(value);return u.hostname==='docs.google.com'?u.pathname.match(/\/document\/d\/([^/]+)/)?.[1]:u.href.split('#')[0]}catch{return null}}
 export function parseAnalysis(payload,documentUrl){
@@ -18,18 +18,21 @@ export function parseAnalysis(payload,documentUrl){
    const entries=rows.slice(1).filter(r=>r[folderColumn]&&!/合计|总计/.test(r[0])).map(r=>({name:String(r[nameColumn>=0?nameColumn:0]).slice(0,150),url:(table.links||[]).find(l=>l.row===rows.indexOf(r)&&l.column===folderColumn&&/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(l.url))?.url||''}));
    if(entries.length){folders=entries;folderCount=entries.length;found=true}
   }
-  const typeColumn=headers.findIndex(h=>/图片类型|图片名称/.test(h));if(typeColumn<0)continue;
-  const heading=clean(table.heading),isExisting=/现有|已有|检查结果|当前|文件.*统计/.test(heading);
+  const typeColumn=headers.findIndex(h=>/图片类型|图片名称|统计项|^项目$/.test(h));if(typeColumn<0)continue;
+  const heading=clean(table.heading),isExisting=/现有|已有|检查结果|当前|文件.*统计|最终.*汇总|最终.*统计/.test(heading);
   const totalColumn=headers.findIndex((h,i)=>i!==typeColumn&&/合计|总数|总量/.test(h));
   const numericColumns=headers.map((h,i)=>i).filter(i=>i!==typeColumn);
   const columns=totalColumn>=0?[totalColumn]:/每个品类|每品类/.test(headers.join(''))?numericColumns.slice(-1):numericColumns;
-  const channel=isExisting?'existing':'planned';
+  const channel=isExisting||(/统计项|^项目$/.test(headers[typeColumn])&&!/计划|需求数量/.test(heading))?'existing':'planned';
+  const bucket={};
   // A plain two-column quantity table may describe files or a plan; use its heading.
   for(const row of rows.slice(1)){
    const label=clean(row[typeColumn]);const ns=columns.map(i=>count(row[i]));if(!ns.length||ns.some(n=>n===null))continue;const n=ns.reduce((a,b)=>a+b,0);
+   if(/^文件夹(?:数|数量)?$/.test(label)){folderCount=n;found=true;continue}
    if(/^合计$|^总计$|^总数量$/.test(label)){if(channel==='existing')existingTotal=n;else plannedTotal=n;found=true;continue}
-   const type=summaryType(label);if(!type)continue;types[type][channel]=(types[type][channel]??0)+n;found=true;
+   const type=summaryType(label);if(!type)continue;bucket[type]=(bucket[type]??0)+n;found=true;
   }
+  for(const [type,n] of Object.entries(bucket))types[type][channel]=n;
  }
  if(!found)throw Error('最新回复没有可识别的数量表格，保留原统计');
  const text=String(payload.text||'');
