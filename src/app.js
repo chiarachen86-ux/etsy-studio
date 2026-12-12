@@ -1,4 +1,4 @@
-import {parseAnalysis} from './analysis-summary.js';
+import {parseAnalysis,fixedSummaryPayload} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
 import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
@@ -131,6 +131,7 @@ $('#root').onclick=e=>{
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
  if(a==='save-analysis-target'){run(saveAnalysisTarget);return}
+ if(a==='paste-analysis'){const record=db.batches.find(r=>r.id===i);if(record)openSummaryPaste(record);return}
  if(a==='sync-analysis'){const record=db.batches.find(r=>r.id===i);if(record)run(()=>syncAnalysis(record));return}
  if(a==='analyze-document'){const record=db.batches.find(r=>r.id===i);if(record)run(()=>handoffDocument(record));return}
  if(a.startsWith('new-')){const kind=a.slice(4);if(tableFor[kind])openForm(kind);return}
@@ -266,17 +267,17 @@ window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);
 
 let syncingAnalysis=false;
-async function syncAnalysis(record,{quiet=false}={}){
+async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
  if(mode!=='cloud'||!record.doc||record.sourceType==='folder')return;
  syncingAnalysis=true;
  const owner=session?.user.id,documentUrl=record.doc;
  const status=text=>{analysisSyncStates[record.id]=text;for(const el of document.querySelectorAll('[data-sync-status]'))if(el.dataset.syncStatus===record.id)el.textContent=text};
- status('正在读取指定对话的最新分析…');
+ status(providedPayload?'正在核对粘贴的八项统计…':'正在读取指定对话的最新分析…');
  try{
-  const payload=await readLatestAnalysis(analysisTarget());
+  const payload=providedPayload||await readLatestAnalysis(analysisTarget());
   if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);status('ChatGPT 仍在分析，正在等待完整回复');msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
-  const summary=parseAnalysis(payload,documentUrl);
+  const summary=parseAnalysis(payload,documentUrl);if(providedPayload)summary.source='chatgpt-paste';
   const current=db.batches.find(b=>b.id===record.id);
   if(session?.user.id!==owner||!current||current.doc!==documentUrl)throw Error('批次或账号已变化，未同步');
   const previous=current.sourceSummary?.analysis;
@@ -295,3 +296,10 @@ function scheduleAnalysisSync(batchId,attempt=0){setTimeout(async()=>{
 },15000)}
 setTimeout(()=>{if(mode==='cloud'){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}},3500);
 window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}});
+
+function openSummaryPaste(record){
+ let modal=$('#summaryPaste');if(modal)modal.remove();
+ modal=document.createElement('div');modal.id='summaryPaste';modal.className='modal open';
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴 ChatGPT 汇总</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">粘贴指定对话里的完整八列表格，包括表头和一行数字。</p><label for="summaryPasteText">八项统计表格</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
+ document.body.append(modal);$('#cancelSummaryPaste').onclick=()=>modal.remove();$('#saveSummaryPaste').onclick=()=>run(async()=>{if(syncingAnalysis)throw Error('同步仍在进行，请稍后保存');const payload=fixedSummaryPayload($('#summaryPasteText').value,record.doc);await syncAnalysis(record,{payload});modal.remove()});$('#summaryPasteText').focus();
+}

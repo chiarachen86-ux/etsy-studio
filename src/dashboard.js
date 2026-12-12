@@ -8,6 +8,7 @@ export function overviewPanel(db,statuses={}){
  return '<section class="panel recent-production"><h3>最近生产批次</h3><div class="stats overview-stats">'+metrics.map(([label,n])=>'<div class="overview-metric"><div class="stat-label">'+label+'</div><div class="stat-value">'+n+'</div></div>').join('')+'</div>'+sums.sort((a,b)=>b.b.date.localeCompare(a.b.date)).map(({b,ps,a,planned,done})=>{
  const pc=planned?Math.round(done/planned*100):0;
  let html='<article class="batch"><div class="row"><b>'+esc(b.name)+'</b>'+((b.sourceType||'document')==='document'&&b.doc?'<button class="btn" data-action="sync-analysis" data-id="'+esc(b.id)+'">同步最新需求</button>':'')+'</div><div class="bar"><span style="width:'+Math.min(pc,100)+'%"></span></div><div class="row muted"><span>'+ps.length+' 个已建产品 · '+planned+' 张计划</span><span>已完成 '+done+'/'+planned+'</span></div>';
+ if(b.doc&&b.sourceType!=='folder')html+='<div class="toolbar"><button class="link" data-action="paste-analysis" data-id="'+esc(b.id)+'">粘贴 ChatGPT 汇总</button></div>';
  if(a){
   html+='<div class="row analysis-meta"><strong>最新需求 · '+number(a.folderCount)+' 个文件夹</strong><span class="muted">同步于 '+esc(new Date(a.syncedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</span></div>';
   if(a.folders?.length)html+='<div class="folder-links">'+a.folders.map(f=>f.url&&/^https:\/\/drive\.google\.com\//.test(f.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(f.url)+'">'+esc(f.name)+'</a>':'<span>'+esc(f.name)+'</span>').join('')+'</div>';

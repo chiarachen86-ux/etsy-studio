@@ -48,3 +48,10 @@ export function parseAnalysis(payload,documentUrl){
  if(/建议|推荐配置|没有明确规定/.test(text))warnings.push('计划含 ChatGPT 建议数量，需按实际需求确认');
  return {version:1,folderCount,folders,types,plannedTotal,existingTotal,warnings,source:'chatgpt',documentUrl,syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'最新需求分析').slice(0,200)};
 }
+export function fixedSummaryPayload(text,documentUrl){
+ const lines=String(text).trim().split(/\r?\n/).filter(s=>s.trim());
+ const rows=lines.map(line=>line.trim().replace(/^\||\|$/g,'').split(line.includes('|')?'|':'\t').map(s=>s.trim())).filter(row=>!row.every(s=>/^:?-+:?$/.test(s)));
+ if(rows.length!==2||rows[0].length!==8||rows[1].length!==8||!/^文件夹(?:数|数量)?$/.test(rows[0][0])||summaryTypes.some(t=>!rows[0].some(h=>summaryType(h)===t)))throw Error('请粘贴包含八个表头和一行数量的完整表格');
+ if(rows[1].some(v=>count(v)===null))throw Error('这份固定汇总需填写 8 个非负整数；未确认的数量请先在 ChatGPT 中核对');
+ return {userLinks:[documentUrl],text:'粘贴自 ChatGPT 的已有文件固定统计',title:'最新需求固定汇总',tables:[{heading:'最终已有文件统计',rows}]};
+}
