@@ -222,7 +222,7 @@ function renderFolderPreview(page=0){
  $('#previousFiles').onclick=()=>renderFolderPreview(page-1);$('#nextFiles').onclick=()=>renderFolderPreview(page+1);
 }
 
-let lastAnalysisJob=null;
+let lastAnalysisJob=null,lastAnalysisState='';
 function analysisTarget(){return raw.profiles.find(p=>p.user_id===session?.user.id)?.analysis_chat_url||''}
 function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">保存需求文档后，交接扩展会把链接和“帮我分析需求”自动发送到此对话。扩展需要在使用工作台的每台电脑上安装一次。分析完成后返回工作台，可自动同步最新需求统计；也可在生产总览点击“同步最新需求”。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a></div>'}
 async function saveAnalysisTarget(){
@@ -238,21 +238,23 @@ function analysisPanel(){
  return panel;
 }
 async function handoffDocument(record){
- const panel=analysisPanel();panel.hidden=false;lastAnalysisJob=null;
+ const panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';msg('批次已保存，正在自动发送需求…');
  try{
   const target=chatTarget(analysisTarget()),prompt=analysisPrompt(record.doc);
   $('#analysisMessageText').value=prompt;$('#openAnalysis').href=target;$('#openAnalysis').hidden=false;
   $('#analysisMessage').textContent='文档已保存，正在连接浏览器交接扩展…';
-  const result=await queueAnalysis({batchId:record.id,documentUrl:record.doc,target});lastAnalysisJob=result.job;
-  $('#analysisMessage').textContent=!result.available?'文档已保存，但未检测到交接扩展，自动发送尚未执行。请安装扩展并刷新工作台，再点批次中的“分析需求”；也可复制指令到指定对话发送。':!result.accepted?'文档已保存，但交接未确认：'+result.error:'扩展已接收，正在打开指定 ChatGPT 对话并尝试发送。';
- }catch(e){$('#analysisMessage').textContent='文档已保存，但未发送分析请求：'+e.message;$('#analysisMessageText').value=record.doc+'\n帮我分析需求';$('#openAnalysis').hidden=true;}
+  const result=await queueAnalysis({batchId:record.id,documentUrl:record.doc,target,onJob:job=>lastAnalysisJob=job});lastAnalysisJob=result.job;
+  if(!lastAnalysisState){panel.hidden=!(!result.available||!result.accepted);if(result.accepted)msg('需求已进入自动发送流程，无需复制或点击发送');}
+  if(!lastAnalysisState)$('#analysisMessage').textContent=!result.available?'文档已保存，但未检测到交接扩展，自动发送尚未执行。请安装扩展并刷新工作台，再点批次中的“分析需求”；也可复制指令到指定对话发送。':!result.accepted?'文档已保存，但交接未确认：'+result.error:'扩展已接收，正在打开指定 ChatGPT 对话并尝试发送。';
+ }catch(e){panel.hidden=false;$('#analysisMessage').textContent='文档已保存，但未发送分析请求：'+e.message;$('#analysisMessageText').value=record.doc+'\n帮我分析需求';$('#openAnalysis').hidden=true;}
 }
 window.addEventListener('message',event=>{
  if(event.source!==window||event.origin!==location.origin||event.data?.channel!==BRIDGE_CHANNEL||event.data.type!=='STATUS'||event.data.id!==lastAnalysisJob?.id)return;
- const {state,error}=event.data;
+ const {state,error}=event.data;lastAnalysisState=state;
  const text=state==='sent'?'已确认：文档链接和“帮我分析需求”已发送到指定 ChatGPT 对话。':state==='clicked'?'已尝试发送，正在确认对话中的提交结果…':state==='waiting_login'?'等待登录：'+error:state==='error'?'未发送：'+error:state==='uncertain'?'发送状态待核对：'+error:'扩展正在处理交接…';
  $('#analysisMessage').textContent=text;
- if(state==='sent')scheduleAnalysisSync(lastAnalysisJob.batchId);
+ const problem=['waiting_login','error','uncertain'].includes(state);$('#analysisHandoff').hidden=!problem;
+ if(state==='sent'){msg('需求已自动发送到指定 ChatGPT 对话');scheduleAnalysisSync(lastAnalysisJob.batchId)}else if(problem)msg(text);
 });
 
 let bridgeConnected=null,bridgeProbeRunning=false;

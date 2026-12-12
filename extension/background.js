@@ -11,7 +11,7 @@ async function inspectTarget(tabId){
   if(status==='target'){
    // Do not await the injected script while holding the message queue:
    // its first action is PULL, which must be able to enter this same queue.
-   chrome.scripting.executeScript({target:{tabId},files:['chatgpt.js']}).catch(()=>serial(async()=>{
+   chrome.scripting.executeScript({target:{tabId},files:['composer.js','chatgpt.js']}).catch(()=>serial(async()=>{
     const latest=await jobs(),failed=latest[job.id];
     if(failed&&['queued','preparing','clicked'].includes(failed.state)){failed.state=failed.state==='clicked'?'uncertain':'error';failed.error='扩展无法连接指定对话，请刷新该 ChatGPT 标签页后重试。';await store(latest);await notify(failed)}
    }));
@@ -25,7 +25,7 @@ async function queue(input,sender){
  const checked=checkJob(input),all=await jobs();
  for(const [id,j]of Object.entries(all)){
   if(Date.now()-j.createdAt>3600000){delete all[id];continue}
-  if(Date.now()-j.createdAt>120000&&['queued','preparing','clicked'].includes(j.state)){j.state=j.state==='clicked'?'uncertain':'error';j.error='交接等待超时，请在 ChatGPT 中核对后再发起新的交接。';await notify(j)}
+  if(Date.now()-j.createdAt>360000&&['queued','preparing','clicked'].includes(j.state)){j.state=j.state==='clicked'?'uncertain':'error';j.error='交接等待超时，请在 ChatGPT 中核对后再发起新的交接。';await notify(j)}
  }
  if(all[checked.id])return {ok:true,state:all[checked.id].state};
  if(Object.values(all).some(j=>j.target===checked.target&&['queued','preparing','clicked'].includes(j.state)))throw Error('该对话还有一条交接正在处理，请先到 ChatGPT 核对，避免重复发送');

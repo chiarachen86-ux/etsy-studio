@@ -23,7 +23,7 @@ export function parseAnalysis(payload,documentUrl){
   const folderColumn=headers.findIndex(h=>h==='文件夹'||h==='文件夹链接');
   if(folderColumn>=0){
    const nameColumn=headers.findIndex(h=>/产品品类|品类名称|产品名称/.test(h));
-   const entries=rows.slice(1).filter(r=>r[folderColumn]&&!/合计|总计/.test(r[0])).map(r=>({name:String(r[nameColumn>=0?nameColumn:0]).slice(0,150),url:(table.links||[]).find(l=>l.row===rows.indexOf(r)&&l.column===folderColumn&&/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(l.url))?.url||''}));
+   const entries=rows.slice(1).filter(r=>r[folderColumn]&&!/合计|总计/.test(r[0])).map(r=>({name:String(r[nameColumn>=0?nameColumn:folderColumn]).slice(0,150),url:(table.links||[]).find(l=>l.row===rows.indexOf(r)&&l.column===folderColumn&&/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(l.url))?.url||''}));
    if(entries.length){folders=entries;folderCount=entries.length;found=true}
   }
   const typeColumn=headers.findIndex(h=>/图片类型|图片名称|统计项|^项目$/.test(h));if(typeColumn<0)continue;
@@ -47,7 +47,8 @@ export function parseAnalysis(payload,documentUrl){
  if(folderCount===null){const m=text.match(/文件夹(?:数量|数)[：:\s]*(\d+)\s*个/);if(m)folderCount=+m[1]}
  if(fixed){plannedTotal=null;existingTotal=null;for(const type of summaryTypes)types[type].planned=null;}
  if(!fixed&&/建议|推荐配置|没有明确规定/.test(text))warnings.push('计划含 ChatGPT 建议数量，需按实际需求确认');
- return {version:1,folderCount,folders,types,plannedTotal,existingTotal,warnings,source:'chatgpt',documentUrl,syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'最新需求分析').slice(0,200)};
+ const groups=groupFolders(payload.tables||[],folders,folderCount,types);
+ return {version:2,folderCount,folders,groups,types,plannedTotal,existingTotal,warnings,source:'chatgpt',documentUrl,syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'最新需求分析').slice(0,200)};
 }
 export function fixedSummaryPayload(text,documentUrl){
  const lines=String(text).trim().split(/\r?\n/).filter(s=>s.trim());
@@ -55,4 +56,21 @@ export function fixedSummaryPayload(text,documentUrl){
  if(rows.length!==2||rows[0].length!==8||rows[1].length!==8||!/^文件夹(?:数|数量)?$/.test(rows[0][0])||summaryTypes.some(t=>!rows[0].some(h=>summaryType(h)===t)))throw Error('请粘贴包含八个表头和一行数量的完整表格');
  if(rows[1].some(v=>count(v)===null))throw Error('这份固定汇总需填写 8 个非负整数；未确认的数量请先在 ChatGPT 中核对');
  return {userLinks:[documentUrl],text:'粘贴自 ChatGPT 的已有文件固定统计',title:'最新需求固定汇总',tables:[{heading:'最终已有文件统计',rows}]};
+}
+
+function groupFolders(tables,folders,folderCount,totals){
+ const key=s=>clean(s).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g,'');
+ const groups=folders.map(f=>({...f,types:Object.fromEntries(summaryTypes.map(t=>[t,{planned:null,existing:null}]))}));
+ const match=value=>{const v=key(value);if(v.length<2)return null;const matches=groups.filter(g=>key(g.name).includes(v)||v.includes(key(g.name)));return matches.length===1?matches[0]:null};
+ for(const table of tables){
+  const rows=table.rows||[],heads=rows[0]||[],tc=heads.findIndex(h=>/图片类型|图片名称|统计项|^项目$/.test(clean(h)));if(tc<0)continue;
+  const existing=/现有|已有|检查结果|实际|文件.*统计/.test(clean(table.heading));
+  const channel=existing||!/计划|建议|制作需求/.test(clean(table.heading))?'existing':'planned';
+  const columns=heads.map((h,c)=>({c,group:c!==tc?match(h):null})).filter(x=>x.group);
+  if(!columns.length){const group=match(table.heading);if(group)for(let c=0;c<heads.length;c++)if(c!==tc&&/数量|计划|已有|现有/.test(heads[c]))columns.push({c,group,channel:/已有|现有/.test(heads[c])?'existing':/计划/.test(heads[c])?'planned':channel})}
+  for(const {c,group,channel:columnChannel} of columns){const values={};for(const row of rows.slice(1)){const type=summaryType(row[tc]),n=count(row[c]);if(type&&n!==null)values[type]=(values[type]??0)+n}for(const [t,n] of Object.entries(values))group.types[t][columnChannel||channel]=n;}
+ }
+ // A confirmed zero across the complete folder set also confirms each folder is zero.
+ if(groups.length===folderCount)for(const type of summaryTypes)if(totals[type].existing===0)for(const g of groups)g.types[type].existing=0;
+ return groups;
 }
