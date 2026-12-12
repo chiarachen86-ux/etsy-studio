@@ -106,7 +106,7 @@ async function purge(items){
 }
 async function login(){
  if(location.origin!==new URL(siteUrl).origin){msg('本地预览仅用于演示。请到正式网站测试 Google 登录。');return;}
- const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:siteUrl,scopes:'openid email profile'}});if(error)throw error;
+ const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:siteUrl,scopes:'openid email profile',queryParams:{prompt:'select_account'}}});if(error)throw error;
 }
 $('#authButton').onclick=()=>run(async()=>{
  if(!session)return login();
