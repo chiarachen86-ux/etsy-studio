@@ -8,7 +8,7 @@ export function parseAnalysis(payload,documentUrl){
  if(!payload||payload.pending)throw Error('ChatGPT 仍在分析，请稍后同步');
  const expected=docId(documentUrl);if(!expected||!payload.userLinks?.some(u=>docId(u)===expected))throw Error('最新回复对应的文档与该批次不一致，未覆盖统计');
  const types=Object.fromEntries(summaryTypes.map(t=>[t,{planned:null,existing:null}]));
- let folders=[],folderCount=null,plannedTotal=null,existingTotal=null,found=false;
+ let folders=[],folderCount=null,plannedTotal=null,existingTotal=null,found=false,fixed=false;
  const warnings=[];
  for(const table of payload.tables||[]){
   const rows=table.rows||[],headers=rows[0]?.map(clean)||[];if(rows.length<2)continue;
@@ -17,7 +17,7 @@ export function parseAnalysis(payload,documentUrl){
    const values=rows.at(-1);let valid=true;
    const entries=headers.map((h,i)=>({name:h,type:summaryType(h),n:count(values[i])}));
    for(const e of entries)if((e.type||/^文件夹/.test(e.name))&&e.n===null)valid=false;
-   if(valid){for(const e of entries){if(/^文件夹/.test(e.name))folderCount=e.n;else if(e.type)types[e.type].existing=e.n;}found=true;}
+   if(valid){fixed=true;for(const e of entries){if(/^文件夹/.test(e.name))folderCount=e.n;else if(e.type)types[e.type].existing=e.n;}found=true;}
    continue;
   }
   const folderColumn=headers.findIndex(h=>h==='文件夹'||h==='文件夹链接');
@@ -45,7 +45,8 @@ export function parseAnalysis(payload,documentUrl){
  if(!found)throw Error('最新回复没有可识别的数量表格，保留原统计');
  const text=String(payload.text||'');
  if(folderCount===null){const m=text.match(/文件夹(?:数量|数)[：:\s]*(\d+)\s*个/);if(m)folderCount=+m[1]}
- if(/建议|推荐配置|没有明确规定/.test(text))warnings.push('计划含 ChatGPT 建议数量，需按实际需求确认');
+ if(fixed){plannedTotal=null;existingTotal=null;for(const type of summaryTypes)types[type].planned=null;}
+ if(!fixed&&/建议|推荐配置|没有明确规定/.test(text))warnings.push('计划含 ChatGPT 建议数量，需按实际需求确认');
  return {version:1,folderCount,folders,types,plannedTotal,existingTotal,warnings,source:'chatgpt',documentUrl,syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'最新需求分析').slice(0,200)};
 }
 export function fixedSummaryPayload(text,documentUrl){
