@@ -1,17 +1,8 @@
--- Etsy Studio MVP database schema
--- Run in Supabase SQL Editor after reviewing.
+-- Etsy Studio MVP database schema (parser-friendly version)
+-- Run this entire file in Supabase SQL Editor.
+-- This version intentionally avoids CREATE FUNCTION, triggers, and DO blocks.
 -- Every business record is scoped to auth.uid() through RLS.
--- Images remain in Google Drive; this schema stores metadata and links.
-
-create extension if not exists pgcrypto;
-
-create or replace function public.set_updated_at()
-returns trigger language plpgsql as $$
-begin
-  new.updated_at = now();
-  return new;
-end;
-$$;
+-- Images remain in Google Drive; this database stores metadata and links.
 
 create table if not exists public.profiles (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -20,25 +11,6 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
-
-create or replace function public.handle_new_user()
-returns trigger language plpgsql security definer set search_path = public as $$
-begin
-  insert into public.profiles (user_id, display_name, avatar_url)
-  values (
-    new.id,
-    coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name'),
-    new.raw_user_meta_data->>'avatar_url'
-  )
-  on conflict (user_id) do nothing;
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created_etsy_studio on auth.users;
-create trigger on_auth_user_created_etsy_studio
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
 
 create table if not exists public.batches (
   id uuid primary key default gen_random_uuid(),
@@ -220,41 +192,73 @@ create index if not exists product_assets_user_product_idx on public.product_ass
 create index if not exists qa_reviews_user_image_idx on public.qa_reviews(user_id, image_asset_id);
 create index if not exists activity_logs_user_created_idx on public.activity_logs(user_id, created_at desc);
 
-do $$
-declare tbl text;
-begin
-  foreach tbl in array array[
-    'profiles','batches','products','task_groups','image_assets',
-    'product_assets','qa_reviews','qa_issues','skills','custom_statuses','activity_logs'
-  ]
-  loop
-    execute format('alter table public.%I enable row level security', tbl);
-    execute format('drop policy if exists %I on public.%I', tbl || '_select_own', tbl);
-    execute format('create policy %I on public.%I for select to authenticated using (user_id = auth.uid())', tbl || '_select_own', tbl);
-    execute format('drop policy if exists %I on public.%I', tbl || '_insert_own', tbl);
-    execute format('create policy %I on public.%I for insert to authenticated with check (user_id = auth.uid())', tbl || '_insert_own', tbl);
-    execute format('drop policy if exists %I on public.%I', tbl || '_update_own', tbl);
-    execute format('create policy %I on public.%I for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid())', tbl || '_update_own', tbl);
-    execute format('drop policy if exists %I on public.%I', tbl || '_delete_own', tbl);
-    execute format('create policy %I on public.%I for delete to authenticated using (user_id = auth.uid())', tbl || '_delete_own', tbl);
-  end loop;
-end $$;
+alter table public.profiles enable row level security;
+alter table public.batches enable row level security;
+alter table public.products enable row level security;
+alter table public.task_groups enable row level security;
+alter table public.image_assets enable row level security;
+alter table public.product_assets enable row level security;
+alter table public.qa_reviews enable row level security;
+alter table public.qa_issues enable row level security;
+alter table public.skills enable row level security;
+alter table public.custom_statuses enable row level security;
+alter table public.activity_logs enable row level security;
 
-do $$
-declare tbl text;
-begin
-  foreach tbl in array array[
-    'profiles','batches','products','task_groups','image_assets',
-    'product_assets','qa_reviews','skills'
-  ]
-  loop
-    execute format('drop trigger if exists %I on public.%I', tbl || '_set_updated_at', tbl);
-    execute format(
-      'create trigger %I before update on public.%I for each row execute procedure public.set_updated_at()',
-      tbl || '_set_updated_at', tbl
-    );
-  end loop;
-end $$;
+drop policy if exists profiles_owner_all on public.profiles;
+create policy profiles_owner_all on public.profiles for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
 
--- Soft deletion is represented by deleted_at.
--- A scheduled 30-day purge is intentionally deferred to a later phase.
+drop policy if exists batches_owner_all on public.batches;
+create policy batches_owner_all on public.batches for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists products_owner_all on public.products;
+create policy products_owner_all on public.products for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists task_groups_owner_all on public.task_groups;
+create policy task_groups_owner_all on public.task_groups for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists image_assets_owner_all on public.image_assets;
+create policy image_assets_owner_all on public.image_assets for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists product_assets_owner_all on public.product_assets;
+create policy product_assets_owner_all on public.product_assets for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists qa_reviews_owner_all on public.qa_reviews;
+create policy qa_reviews_owner_all on public.qa_reviews for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists qa_issues_owner_all on public.qa_issues;
+create policy qa_issues_owner_all on public.qa_issues for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists skills_owner_all on public.skills;
+create policy skills_owner_all on public.skills for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists custom_statuses_owner_all on public.custom_statuses;
+create policy custom_statuses_owner_all on public.custom_statuses for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+drop policy if exists activity_logs_owner_all on public.activity_logs;
+create policy activity_logs_owner_all on public.activity_logs for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.batches to authenticated;
+grant select, insert, update, delete on public.products to authenticated;
+grant select, insert, update, delete on public.task_groups to authenticated;
+grant select, insert, update, delete on public.image_assets to authenticated;
+grant select, insert, update, delete on public.product_assets to authenticated;
+grant select, insert, update, delete on public.qa_reviews to authenticated;
+grant select, insert, update, delete on public.qa_issues to authenticated;
+grant select, insert, update, delete on public.skills to authenticated;
+grant select, insert, update, delete on public.custom_statuses to authenticated;
+grant select, insert, update, delete on public.activity_logs to authenticated;
+
+-- Profile rows and updated_at values will be managed by the frontend in this MVP.
+-- Soft deletion uses deleted_at. A scheduled 30-day purge is deferred.
