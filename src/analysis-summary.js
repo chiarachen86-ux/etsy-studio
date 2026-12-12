@@ -12,6 +12,14 @@ export function parseAnalysis(payload,documentUrl){
  const warnings=[];
  for(const table of payload.tables||[]){
   const rows=table.rows||[],headers=rows[0]?.map(clean)||[];if(rows.length<2)continue;
+  // The fixed eight-item summary is a horizontal table with one data row.
+  if(headers.some(h=>/^文件夹(?:数|数量)?$/.test(h))&&headers.filter(h=>summaryType(h)).length>=5){
+   const values=rows.at(-1);let valid=true;
+   const entries=headers.map((h,i)=>({name:h,type:summaryType(h),n:count(values[i])}));
+   for(const e of entries)if((e.type||/^文件夹/.test(e.name))&&e.n===null)valid=false;
+   if(valid){for(const e of entries){if(/^文件夹/.test(e.name))folderCount=e.n;else if(e.type)types[e.type].existing=e.n;}found=true;}
+   continue;
+  }
   const folderColumn=headers.findIndex(h=>h==='文件夹'||h==='文件夹链接');
   if(folderColumn>=0){
    const nameColumn=headers.findIndex(h=>/产品品类|品类名称|产品名称/.test(h));
