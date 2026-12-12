@@ -1,13 +1,24 @@
-import {permittedSender,canonicalTarget,checkJob,canClick} from './core.js';
+import {permittedSender,canonicalTarget,checkJob,canClick,navigationState} from './core.js';
 let chain=Promise.resolve();
 function serial(fn){const p=chain.then(fn,fn);chain=p.catch(()=>{});return p}
 async function jobs(){const data=await chrome.storage.session.get('jobs');return data.jobs||{}}
 async function store(all){await chrome.storage.session.set({jobs:all})}
 async function notify(job){try{await chrome.tabs.sendMessage(job.originTab,{type:'STATUS',id:job.id,state:job.state,error:job.error})}catch{}}
-async function inject(tabId){
- const tab=await chrome.tabs.get(tabId);let current;try{current=canonicalTarget(tab.url)}catch{return}
- const all=await jobs();const eligible=Object.values(all).some(j=>j.tabId===tabId&&j.target===current&&['queued','preparing','clicked'].includes(j.state));if(!eligible)return;
- try{await chrome.scripting.executeScript({target:{tabId},files:['chatgpt.js']})}catch{}
+async function inspectTarget(tabId){
+ const tab=await chrome.tabs.get(tabId),all=await jobs();
+ for(const job of Object.values(all).filter(j=>j.tabId===tabId&&['queued','preparing','clicked'].includes(j.state))){
+  const status=navigationState(tab.url,job.target);
+  if(status==='target'){
+   // Do not await the injected script while holding the message queue:
+   // its first action is PULL, which must be able to enter this same queue.
+   chrome.scripting.executeScript({target:{tabId},files:['chatgpt.js']}).catch(()=>serial(async()=>{
+    const latest=await jobs(),failed=latest[job.id];
+    if(failed&&['queued','preparing','clicked'].includes(failed.state)){failed.state=failed.state==='clicked'?'uncertain':'error';failed.error='扩展无法连接指定对话，请刷新该 ChatGPT 标签页后重试。';await store(latest);await notify(failed)}
+   }));
+  }else if(status==='wrong-account'){
+   job.state=job.state==='clicked'?'uncertain':'error';job.error='指定对话跳回了 ChatGPT 首页，当前 Chrome 配置可能登录了不同账号。请在能打开指定对话的同一个 Chrome 用户配置中打开工作台。';await store(all);await notify(job);
+  }else if(status==='login'){await notify({...job,state:'waiting_login',error:'请在当前 Chrome 用户配置中登录能访问指定对话的 ChatGPT 账号。'})}
+ }
 }
 async function queue(input,sender){
  if(!permittedSender(sender))throw Error('只接受 Etsy Studio 工作台发起的交接');
@@ -22,7 +33,7 @@ async function queue(input,sender){
  try{
   const tabs=await chrome.tabs.query({url:'https://chatgpt.com/*'});const existing=tabs.find(t=>{try{return canonicalTarget(t.url)===job.target}catch{return false}});
   const tab=existing?await chrome.tabs.update(existing.id,{active:true}):await chrome.tabs.create({url:job.target,active:true});
-  job.tabId=tab.id;await store(all);setTimeout(()=>inject(tab.id),300);return {ok:true,state:'queued'};
+  job.tabId=tab.id;await store(all);setTimeout(()=>serial(()=>inspectTarget(tab.id)).catch(()=>{}),300);return {ok:true,state:'queued'};
  }catch(error){job.state='error';job.error='无法打开指定 ChatGPT 对话：'+error.message;await store(all);await notify(job);throw error}
 
 }
@@ -44,4 +55,4 @@ async function handle(message,sender){
  throw Error('不支持的操作');
 }
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{serial(()=>handle(message,sender)).then(reply,e=>reply({ok:false,error:e.message||'交接失败'}));return true});
-chrome.tabs.onUpdated.addListener((tabId,info)=>{if(info.status==='complete')inject(tabId)});
+chrome.tabs.onUpdated.addListener((tabId,info)=>{if(info.status==='complete'||info.url)serial(()=>inspectTarget(tabId)).catch(()=>{})});

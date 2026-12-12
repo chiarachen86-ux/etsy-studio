@@ -9,3 +9,17 @@ test('only sends the document URL and fixed request, never additional page text'
 test('only new or changed document links trigger automatic analysis',()=>{assert.equal(shouldAnalyze('batch',{sourceType:'document',doc:'https://example.com/doc'}),true);assert.equal(shouldAnalyze('batch',{sourceType:'document',doc:'https://example.com/doc',notes:'new'},{doc:'https://example.com/doc'}),false);assert.equal(shouldAnalyze('batch',{sourceType:'folder',doc:'https://example.com/doc'}),false);assert.equal(shouldAnalyze('task',{doc:'https://example.com/doc'}),false);assert.equal(shouldAnalyze('batch',{doc:''}),false)});
 test('extension rejects messages from other sites and other GitHub pages',()=>{assert.ok(permittedSender({url:'https://chiarachen86-ux.github.io/etsy-studio/',tab:{id:1}}));assert.ok(!permittedSender({url:'https://evil.example/etsy-studio/',tab:{id:1}}));assert.ok(!permittedSender({url:'https://chiarachen86-ux.github.io/another-app/',tab:{id:1}}));assert.ok(!permittedSender({url:'https://chiarachen86-ux.github.io/etsy-studio/'}))});
 test('send is only allowed before the first click, never after an uncertain outcome',()=>{assert.ok(canClick('preparing'));for(const state of ['queued','clicked','sent','uncertain','error'])assert.ok(!canClick(state))});
+
+test('project title slugs do not change conversation identity',()=>{
+ const plain='https://chatgpt.com/g/g-p-1234567890abcdef1234567890abcdef/c/11111111-2222-3333-4444-555555555555';
+ assert.equal(chatTarget(plain.replace('/c/','-renamed-project/c/')),plain);
+ assert.equal(canonicalTarget(plain.replace('/c/','-old-title/c/')),plain);
+});
+test('redirect to home or login is diagnosed without sending in the wrong conversation',async()=>{
+ const {navigationState}=await import('../extension/core.js');
+ assert.equal(navigationState('https://chatgpt.com/',target),'wrong-account');
+ assert.equal(navigationState('https://chatgpt.com/auth/login',target),'login');
+ assert.equal(navigationState('https://accounts.google.com/signin',target),'login');
+ assert.equal(navigationState(target,target),'target');
+ assert.equal(navigationState(target.replace('11111111','99999999'),target),'other');
+});

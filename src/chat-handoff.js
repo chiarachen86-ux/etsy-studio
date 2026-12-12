@@ -1,9 +1,6 @@
+import {canonicalTarget} from '../extension/core.js';
 export const BRIDGE_CHANNEL='ETSY_CHATGPT_BRIDGE_V1';
-export function chatTarget(value){
- let url;try{url=new URL(value)}catch{throw Error('请先在数据与设置填写需求分析对话链接')}
- if(url.protocol!=='https:'||url.hostname!=='chatgpt.com'||!/^\/(?:g\/[^/]+\/)?c\/[a-f0-9-]{36}\/?$/i.test(url.pathname)||url.username||url.password)throw Error('请使用 chatgpt.com 已有对话的完整链接');
- return url.origin+url.pathname.replace(/\/$/,'');
-}
+export function chatTarget(value){try{return canonicalTarget(value)}catch{throw Error('请在数据与设置填写 chatgpt.com 已有对话的完整链接')}}
 export function analysisPrompt(link){
  if(/[\r\n]/.test(link))throw Error('文档链接不能含有换行');let url;try{url=new URL(link.trim())}catch{throw Error('需求文档链接无效')}
  if(url.protocol!=='https:'||url.username||url.password)throw Error('请使用完整的 HTTPS 需求文档链接');

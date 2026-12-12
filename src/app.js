@@ -1,4 +1,4 @@
-import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis} from './chat-handoff.js';
+import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
@@ -169,11 +169,11 @@ client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landin
 function batchFields(rec,defaults={}){
  const date=rec?.date||defaults.date||today(),sourceType=rec?.sourceType||defaults.sourceType||'document';
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date)+field('sourceType','批次来源','select',sourceType,false,[{value:'document',label:'需求文档'},{value:'folder',label:'图片文件夹'}])+
- '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span class="muted">保存成功后，将把文档链接和“帮我分析需求”自动发送到已配置的 ChatGPT 对话。需安装交接扩展；尚未安装时会显示操作提示。</span></div>'+
+ '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span id="docBridgeInfo" class="notice"></span><span class="muted">保存成功后，将把文档链接和“帮我分析需求”自动发送到已配置的 ChatGPT 对话。需安装交接扩展；尚未安装时会显示操作提示。</span></div>'+
  '<div class="field full" data-source="folder">'+field('folder','Google Drive 图片文件夹链接','url',rec?.folder||defaults.folder||'',true)+(rec?'<p class="muted">已保存的文件夹来源；如需建立新的图片任务，请新增批次后重新统计。</p>':field('productName','产品名称','text',defaults.productName||'',true)+'<p class="muted">按图片文件名识别类型，包含子文件夹；只统计图片。统计结果核对后，会同时建立产品、分类任务和单张图片记录。</p><div class="actions"><button type="button" class="btn" id="readFolder">读取并统计图片</button><button type="button" class="btn" id="authorizeDrive" hidden>重新授权 Drive 只读信息</button></div><p id="scanState" role="status" aria-live="polite"></p><div id="scanPreview"></div>')+'</div>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true);
 }
 function setupBatchForm(rec){
- sourceScan=null;$('#field-name').readOnly=true;$('#field-sourceType').required=true;
+ sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;$('#field-sourceType').required=true;
  if(rec){$('#field-sourceType').disabled=true;const hidden=document.createElement('input');hidden.type='hidden';hidden.name='sourceType';hidden.value=rec.sourceType||'document';$('#fields').append(hidden);if(rec.sourceType==='folder')$('#field-folder').readOnly=true;}
  $('#field-date').onchange=()=>{try{$('#field-name').value=batchDateName($('#field-date').value)}catch(e){msg(e.message)}};
  function show(){const type=$('#field-sourceType').value;document.querySelectorAll('[data-source]').forEach(el=>{el.hidden=el.dataset.source!==type;el.querySelectorAll('input').forEach(input=>input.disabled=el.hidden)});if(type!=='folder')sourceScan=null;}
@@ -244,6 +244,17 @@ async function handoffDocument(record){
 window.addEventListener('message',event=>{
  if(event.source!==window||event.origin!==location.origin||event.data?.channel!==BRIDGE_CHANNEL||event.data.type!=='STATUS'||event.data.id!==lastAnalysisJob?.id)return;
  const {state,error}=event.data;
- const text=state==='sent'?'已确认：文档链接和“帮我分析需求”已发送到指定 ChatGPT 对话。':state==='clicked'?'已尝试发送，正在确认对话中的提交结果…':state==='error'?'未发送：'+error:state==='uncertain'?'发送状态待核对：'+error:'扩展正在处理交接…';
+ const text=state==='sent'?'已确认：文档链接和“帮我分析需求”已发送到指定 ChatGPT 对话。':state==='clicked'?'已尝试发送，正在确认对话中的提交结果…':state==='waiting_login'?'等待登录：'+error:state==='error'?'未发送：'+error:state==='uncertain'?'发送状态待核对：'+error:'扩展正在处理交接…';
  $('#analysisMessage').textContent=text;
 });
+
+let bridgeConnected=null,bridgeProbeRunning=false;
+function renderBridgeState(){
+ const text=bridgeConnected===true?'自动发送：扩展已连接':bridgeConnected===false?'自动发送未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ if($('#bridgeState'))$('#bridgeState').textContent=text;
+ if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
+}
+async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{bridgeConnected=await bridgePing(1200);renderBridgeState()}finally{bridgeProbeRunning=false}}
+$('#checkBridge').onclick=checkBridgeConnection;
+window.addEventListener('focus',checkBridgeConnection);
+setTimeout(checkBridgeConnection,1000);

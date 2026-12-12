@@ -4,10 +4,11 @@
  const normalize=s=>String(s||'').replace(/\r/g,'').replace(/\n+/g,'\n').trim();
  const visible=el=>!!el&&el.getClientRects().length>0;
  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ const identity=()=>{const m=location.pathname.match(/^\/(?:g\/([^/]+)\/)?c\/([a-f0-9-]{36})\/?$/i);if(!m)return '';const p=m[1]?.replace(/^(g-p-[a-f0-9]{32})(?:-.*)?$/i,'$1');return location.origin+(p?'/g/'+p:'')+'/c/'+m[2]};
  const report=(result,error='')=>chrome.runtime.sendMessage({type:'RESULT',id:job.id,state:result,error});
  try{
   const pulled=await chrome.runtime.sendMessage({type:'PULL'});if(!pulled.ok)return;job=pulled.job;
-  const here=location.origin+location.pathname.replace(/\/$/,'');if(here!==job.target)return;
+  const here=identity();if(here!==job.target)return;
   if(job.state==='clicked'){await report('uncertain','之前已尝试发送。请在对话中核对；扩展不会自动重发。');return}
   let editor;const end=Date.now()+45000;
   while(Date.now()<end){editor=document.querySelector('#prompt-textarea[contenteditable="true"],textarea#prompt-textarea');if(visible(editor))break;await pause(300)}
@@ -27,7 +28,7 @@
   let button;const sendEnd=Date.now()+30000;
   while(Date.now()<sendEnd){button=[...document.querySelectorAll('button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="发送提示"],button[aria-label="发送消息"]')].find(el=>visible(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true');if(button)break;await pause(250)}
   if(!button)throw Error('发送按钮不可用，请检查 ChatGPT 是否仍在回复或当前账号是否受限');
-  if(location.origin+location.pathname.replace(/\/$/,'')!==job.target)throw Error('对话地址已变化，未发送');
+  if(identity()!==job.target)throw Error('对话地址已变化，未发送');
   const before=[...document.querySelectorAll('[data-message-author-role="user"]')];const prior=before.at(-1);
   const marked=await chrome.runtime.sendMessage({type:'MARK_CLICK',id:job.id});if(!marked.ok)throw Error(marked.error);clicked=true;button.click();
   const confirmEnd=Date.now()+15000;
