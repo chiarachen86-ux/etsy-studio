@@ -32,11 +32,6 @@ jobs:
         run: npm ci
       - name: Validate and build
         run: npm run check
-      - name: Prepare public site
-        run: |
-          mkdir -p _site/assets
-          cp index.html _site/
-          cp assets/app.js _site/assets/
       - name: Configure Pages
         uses: actions/configure-pages@v5
         with:

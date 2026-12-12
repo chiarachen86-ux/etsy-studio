@@ -19,12 +19,12 @@ Drive 当前仅为手动链接关联，不含 Drive OAuth/API 自动读取；质
 ```sh
 npm ci
 npm run check
-python3 -m http.server 8000
+python3 -m http.server 8000 --directory _site
 ```
 
 打开 `http://localhost:8000` 查看本地演示。Google 登录使用正式网站精确回调，不在本地预览中跳转。
 
-GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和打包后的 `assets/app.js` 发布到 Pages。
+GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和带内容指纹的 `assets/app-*.js` 发布到 Pages。
 
 ## 数据库
 
