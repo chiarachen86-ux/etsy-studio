@@ -53,6 +53,12 @@ export function parseAnalysis(payload,documentUrl){
 export function fixedSummaryPayload(text,documentUrl){
  const lines=String(text).trim().split(/\r?\n/).filter(s=>s.trim());
  const rows=lines.map(line=>line.trim().replace(/^\||\|$/g,'').split(line.includes('|')?'|':'\t').map(s=>s.trim())).filter(row=>!row.every(s=>/^:?-+:?$/.test(s)));
+ if(rows[0]?.length===8&&/^文件夹(?:名称)?$/.test(rows[0][0])&&rows.length>1){
+  if(summaryTypes.some(t=>!rows[0].slice(1).some(h=>summaryType(h)===t))||rows.slice(1).some(r=>r.length!==8||!r[0]||r.slice(1).some(v=>count(v)===null)))throw Error('逐文件夹表格需包含文件夹名称和七类图片的非负整数数量');
+  const names=rows.slice(1).map(r=>r[0]);if(new Set(names).size!==names.length)throw Error('文件夹名称不能重复');
+  const matrix=[['图片类型',...names],...rows[0].slice(1).map((type,c)=>[type,...rows.slice(1).map(r=>r[c+1])])];
+  return {userLinks:[documentUrl],text:'粘贴自 ChatGPT 的逐文件夹已有文件统计',title:'逐文件夹统计',tables:[{heading:'文件夹清单',rows:[['产品品类','文件夹'],...names.map(n=>[n,n])]},{heading:'逐文件夹现有图片统计',rows:matrix}]};
+ }
  if(rows.length!==2||rows[0].length!==8||rows[1].length!==8||!/^文件夹(?:数|数量)?$/.test(rows[0][0])||summaryTypes.some(t=>!rows[0].some(h=>summaryType(h)===t)))throw Error('请粘贴包含八个表头和一行数量的完整表格');
  if(rows[1].some(v=>count(v)===null))throw Error('这份固定汇总需填写 8 个非负整数；未确认的数量请先在 ChatGPT 中核对');
  return {userLinks:[documentUrl],text:'粘贴自 ChatGPT 的已有文件固定统计',title:'最新需求固定汇总',tables:[{heading:'最终已有文件统计',rows}]};
