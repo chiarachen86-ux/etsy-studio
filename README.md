@@ -14,7 +14,7 @@
 
 新增批次支持“需求文档”和“图片文件夹”两种来源，日期默认上海时区当天，名称自动使用 MM.DD.YY 格式；新增批次不显示状态选择。
 
-文档来源保存需求链接，不自动推断文档数量。图片文件夹来源使用单独的 `drive.metadata.readonly` 授权，按文件名识别类型并统计图片，支持子文件夹和分页，非图片不计入。需要用户核对分类后，才原子建立批次、一个产品、分类任务和单张图片记录。图片内容不复制到 Supabase，完成数量从 0 开始；未识别及多类型冲突需要人工指定。
+文档来源在保存成功后，通过可选的 Chrome / Edge 交接扩展，将文档链接及“帮我分析需求”自动发送到账号设置中的 ChatGPT 既有对话。未安装扩展时明确显示未发送，并提供复制和打开对话入口。只修改日期或备注不会重复发送；批次列表提供显式的“分析需求”重试。分析结果不会自动导回工作台。图片文件夹来源使用单独的 `drive.metadata.readonly` 授权，按文件名识别类型并统计图片，支持子文件夹和分页，非图片不计入。需要用户核对分类后，才原子建立批次、一个产品、分类任务和单张图片记录。图片内容不复制到 Supabase，完成数量从 0 开始；未识别及多类型冲突需要人工指定。
 
 读取所需 Google Cloud Drive API、测试账号及用户授权需在平台完成；Google 登录本身不授予 Drive 权限。Drive 自动创建文件夹仍未接入；质检为人工记录。回收站 30 天自动清理尚未启用。完成数量由用户记录，单张图片状态不会擅自改变手工数量。
 
@@ -32,10 +32,18 @@ GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和带
 
 ## 数据库
 
-新项目依次执行 `supabase/schema.sql`、`supabase/migrations/20261212_cloud_adapter.sql`、`supabase/migrations/20261212_batch_sources.sql`。现有项目已安装这些结构及策略。
+新项目依次执行 `supabase/schema.sql`、`supabase/migrations/20261212_cloud_adapter.sql`、`supabase/migrations/20261212_batch_sources.sql`、`supabase/migrations/20261212_analysis_handoff.sql`。现有项目已安装这些结构及策略。
 
 原子写入函数 `etsy_apply_changes` 使用 SECURITY INVOKER；它不能绕过调用者 RLS，写入的 `user_id` 一律由 `auth.uid()` 生成，仅允许列出的业务表。未知字段、无权操作和外键错误会让整次调用回滚。恢复备份会为所有记录分配新 ID，并重新关联依赖；保留原有数据，重复恢复会产生副本。
 
 前端仅含 Supabase publishable key。数据库密码、service_role、Google Client Secret 和私人令牌不得写入前端、代码或备份。
 
 部署验证记录见 `docs/cloud-validation.md`。
+
+## ChatGPT 需求分析交接
+
+扩展源码在 `extension/`，构建生成 `_site/etsy-chatgpt-bridge.zip`，网站“数据与设置”提供下载。每台电脑需安装一次扩展，并在同一浏览器登录 ChatGPT，确保能打开你配置的对话。
+
+对话地址保存在本人 `profiles.analysis_chat_url`，通过原有 RLS 隔离，不在公开代码中预置私人对话链接。扩展只接收工作台请求，检查目标是已有 ChatGPT 对话，限制正文为文档 URL 和固定分析指令；不会覆盖不相同的草稿，不会在发送状态不明时自动重试。网页 UI 仅在确认新增用户消息后显示“已发送”，不声称分析已完成。
+
+完整浏览器自动发送需要安装后实测，浏览器页面结构变化可能导致扩展停止并提示手动处理。说明和权限见 `extension/README.md`。

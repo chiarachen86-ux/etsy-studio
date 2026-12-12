@@ -9,3 +9,5 @@ const source=await readFile('index.html','utf8');
 if(!source.includes('./assets/app.js'))throw Error('Missing module entry in index.html');
 await writeFile('_site/index.html',source.replace('./assets/app.js','./'+output.replace(/^_site\//,'')));
 console.log('Built '+output+' with content fingerprint');
+const {execFileSync}=await import('node:child_process');
+execFileSync('python3',['scripts/package_bridge.py'],{stdio:'inherit'});

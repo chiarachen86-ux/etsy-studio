@@ -20,3 +20,7 @@
 启用同一 Google Cloud 项目的 Google Drive API，将登录账号加入 OAuth 测试用户。新增批次选择图片文件夹，点击读取按钮会单独请求 `https://www.googleapis.com/auth/drive.metadata.readonly`。这项权限可以读取 Drive 文件元信息，网站仅扫描用户提供的文件夹。不会请求 Drive 文件写入或图片内容下载权限。
 
 临时 provider access token 只保存在页面内存，不写入数据库、备份或浏览器持久化存储。OAuth 跳转前仅在 sessionStorage 保存表单草稿和所属用户 ID，返回后恢复；跨账号或超时草稿不恢复。
+
+## 需求分析对话设置
+
+执行 `supabase/migrations/20261212_analysis_handoff.sql` 后，在工作台的数据与设置中保存本人 ChatGPT 既有对话 URL。此字段受 profiles 原有 owner RLS 保护。只有文档成功保存后才发起浏览器交接，不需要额外的 AI API 密钥。
