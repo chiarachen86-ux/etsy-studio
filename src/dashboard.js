@@ -1,7 +1,7 @@
 import {summaryTypes} from './analysis-summary.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const number=n=>Number.isInteger(n)&&n>=0?String(n):'未注明';
-export function overviewPanel(db){
+export function overviewPanel(db,statuses={}){
  const sums=db.batches.map(b=>{const ps=db.products.filter(p=>p.batch===b.id),ts=db.tasks.filter(t=>ps.some(p=>p.id===t.product)),a=b.sourceSummary?.analysis;return {b,ps,ts,a,planned:ts.length?ts.reduce((s,t)=>s+ +t.planned,0):(a?.plannedTotal??0),done:ts.reduce((s,t)=>s+ +t.done,0)}});
  const planned=sums.reduce((s,x)=>s+x.planned,0),done=sums.reduce((s,x)=>s+x.done,0),products=sums.reduce((s,x)=>s+(x.ps.length||x.a?.folderCount||0),0);
  const metrics=[['生产批次',db.batches.length],['产品 / 文件夹',products],['计划图片',planned],['已完成图片',done]];
@@ -13,6 +13,6 @@ export function overviewPanel(db){
   if(a.folders?.length)html+='<div class="folder-links">'+a.folders.map(f=>f.url&&/^https:\/\/drive\.google\.com\//.test(f.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(f.url)+'">'+esc(f.name)+'</a>':'<span>'+esc(f.name)+'</span>').join('')+'</div>';
   html+='<div class="tablewrap"><table class="analysis-counts"><thead><tr><th>图片类型</th><th>需求计划</th><th>已有文件</th></tr></thead><tbody>'+summaryTypes.map(type=>'<tr><td>'+type+'</td><td>'+number(a.types?.[type]?.planned)+'</td><td>'+number(a.types?.[type]?.existing)+'</td></tr>').join('')+'<tr><td><strong>全部图片（含其他类型）</strong></td><td>'+number(a.plannedTotal)+'</td><td>'+number(a.existingTotal)+'</td></tr></tbody></table></div><p class="muted">已有文件数量来自 ChatGPT 最新分析，不等同于质检完成。未明确列出的类型显示“未注明”。</p>'+(a.warnings||[]).map(w=>'<p class="notice">'+esc(w)+'</p>').join('');
  }else html+='<p class="muted">尚未同步需求统计。打开指定 ChatGPT 对话后，点击“同步最新需求”。</p>';
- return html+'</article>';
+ return html+'<p class="muted" role="status" data-sync-status="'+esc(b.id)+'">'+esc(statuses[b.id]||'')+'</p></article>';
  }).join('')+(sums.length?'':'<p class="empty">暂无生产批次</p>')+'</section>';
 }

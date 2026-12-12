@@ -13,6 +13,7 @@ let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',ses
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),id=uuid;
 let toastTimer,sourceScan=null,driveAccess=null,sourceResumed=false;
 const SOURCE_DRAFT='etsyStudioBatchDraftV1';
+const analysisSyncStates={};
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
 const storage={getItem:key=>sessionStorage.getItem(key),removeItem:key=>sessionStorage.removeItem(key),setItem(key,value){try{const d=JSON.parse(value);delete d.provider_token;delete d.provider_refresh_token;sessionStorage.setItem(key,JSON.stringify(d))}catch{sessionStorage.setItem(key,value)}}};
 const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'pkce',persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
@@ -33,7 +34,7 @@ function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产�
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
 function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
 function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
-function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
+function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
 function batches(){return head("需求批次","支持需求文档或图片文件夹；批次名称按日期自动生成。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th><th>操作</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td><td>'+((b.sourceType||'document')==='document'&&b.doc?'<button class="link" data-action="analyze-document" data-id="'+esc(b.id)+'">分析需求</button> ':'')+'<button class="link" data-action="edit-batch" data-id="'+esc(b.id)+'">编辑</button> <button class="link" data-action="del" data-kind="batches" data-id="'+esc(b.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
 function products(){return head("产品管理","产品归属于批次，集中管理设计要求和 Drive 素材。",btn("new-product","＋ 新建产品","primary"))+listToolbar("搜索产品名称或类型")+'<div class="tablewrap"><table><thead><tr><th>产品名称</th><th>批次</th><th>类型</th><th>任务数</th><th>Drive 文件夹</th><th>操作</th></tr></thead><tbody>'+db.products.map(p=>'<tr data-search="'+esc((p.name+" "+p.type).toLowerCase())+'"><td><b>'+esc(p.name)+'</b><br><span class="muted">'+esc(p.notes)+'</span></td><td>'+esc(bname(p.batch))+'</td><td>'+esc(p.type)+'</td><td>'+db.tasks.filter(t=>t.product===p.id).length+' 类</td><td>'+(safeUrl(p.folder)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.folder))+'">打开 Drive ↗</a>':'—')+'</td><td><button class="link" data-action="add-task" data-id="'+esc(p.id)+'">加任务</button> <button class="link" data-action="edit-product" data-id="'+esc(p.id)+'">编辑</button> <button class="link" data-action="del" data-kind="products" data-id="'+esc(p.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
@@ -266,21 +267,26 @@ setTimeout(checkBridgeConnection,1000);
 
 let syncingAnalysis=false;
 async function syncAnalysis(record,{quiet=false}={}){
- if(syncingAnalysis||mode!=='cloud'||!record.doc||record.sourceType==='folder')return;
+ if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
+ if(mode!=='cloud'||!record.doc||record.sourceType==='folder')return;
  syncingAnalysis=true;
  const owner=session?.user.id,documentUrl=record.doc;
+ const status=text=>{analysisSyncStates[record.id]=text;for(const el of document.querySelectorAll('[data-sync-status]'))if(el.dataset.syncStatus===record.id)el.textContent=text};
+ status('正在读取指定对话的最新分析…');
  try{
   const payload=await readLatestAnalysis(analysisTarget());
-  if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
+  if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);status('ChatGPT 仍在分析，正在等待完整回复');msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
   const summary=parseAnalysis(payload,documentUrl);
   const current=db.batches.find(b=>b.id===record.id);
   if(session?.user.id!==owner||!current||current.doc!==documentUrl)throw Error('批次或账号已变化，未同步');
   const previous=current.sourceSummary?.analysis;
   const comparable=a=>JSON.stringify(a&&({...a,syncedAt:undefined}));
-  if(comparable(previous)===comparable(summary)){if(!quiet)msg('已是最新需求统计');return}
-  await apply([{table:'batches',action:'update',row:{id:record.id,source_summary:{...current.sourceSummary,analysis:summary},updated_at:new Date().toISOString()}}]);
+  if(comparable(previous)===comparable(summary)){status('已是最新需求统计');if(!quiet)msg('已是最新需求统计');return}
+  status('正在保存最新需求统计到云端…');
+  const {error}=await client.rpc('etsy_apply_changes',{operations:[{table:'batches',action:'update',row:{id:record.id,source_summary:{...current.sourceSummary,analysis:summary},updated_at:new Date().toISOString()}}]}).abortSignal(AbortSignal.timeout(20000));if(error)throw error;
+  status('已写入，正在读取云端结果…');await loadCloud();status('最新需求统计已同步到云端');
   draw();if(!quiet)msg('最新需求统计已同步到云端');
- }catch(e){if(!quiet)throw e}finally{syncingAnalysis=false}
+ }catch(e){status('同步未完成：'+e.message);if(!quiet)throw e}finally{syncingAnalysis=false}
 }
 function scheduleAnalysisSync(batchId,attempt=0){setTimeout(async()=>{
  const record=db.batches.find(b=>b.id===batchId);if(!record||mode!=='cloud')return;
