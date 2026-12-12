@@ -12,7 +12,11 @@
 - 页面重新获得焦点、手动刷新或每 30 秒读取当前账号云端数据。
 - 登录会话仅保存在当前标签页的 sessionStorage；关闭后需重新登录。Google provider token 不持久化，不进入备份。
 
-Drive 当前仅为手动链接关联，不含 Drive OAuth/API 自动读取；质检为人工记录。回收站 30 天自动清理尚未启用。完成数量由用户记录，单张图片状态不会擅自改变手工数量。
+新增批次支持“需求文档”和“图片文件夹”两种来源，日期默认上海时区当天，名称自动使用 MM.DD.YY 格式；新增批次不显示状态选择。
+
+文档来源保存需求链接，不自动推断文档数量。图片文件夹来源使用单独的 `drive.metadata.readonly` 授权，按文件名识别类型并统计图片，支持子文件夹和分页，非图片不计入。需要用户核对分类后，才原子建立批次、一个产品、分类任务和单张图片记录。图片内容不复制到 Supabase，完成数量从 0 开始；未识别及多类型冲突需要人工指定。
+
+读取所需 Google Cloud Drive API、测试账号及用户授权需在平台完成；Google 登录本身不授予 Drive 权限。Drive 自动创建文件夹仍未接入；质检为人工记录。回收站 30 天自动清理尚未启用。完成数量由用户记录，单张图片状态不会擅自改变手工数量。
 
 ## 开发与验证
 
@@ -28,7 +32,7 @@ GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和带
 
 ## 数据库
 
-新项目依次执行 `supabase/schema.sql`、`supabase/migrations/20261212_cloud_adapter.sql`。现有项目已安装这些结构及策略。
+新项目依次执行 `supabase/schema.sql`、`supabase/migrations/20261212_cloud_adapter.sql`、`supabase/migrations/20261212_batch_sources.sql`。现有项目已安装这些结构及策略。
 
 原子写入函数 `etsy_apply_changes` 使用 SECURITY INVOKER；它不能绕过调用者 RLS，写入的 `user_id` 一律由 `auth.uid()` 生成，仅允许列出的业务表。未知字段、无权操作和外键错误会让整次调用回滚。恢复备份会为所有记录分配新 ID，并重新关联依赖；保留原有数据，重复恢复会产生副本。
 

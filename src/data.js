@@ -22,7 +22,7 @@ export function validate(kind, r) {
 }
 export function toRow(kind,r) {
   const base={id:r.id};
-  if(kind==='batch') return {...base,name:r.name,doc_url:r.doc||null,status:r.status||'待开始',notes:r.notes||'',...(r.date?{created_at:r.date+'T12:00:00Z'}:{})};
+  if(kind==='batch') return {...base,name:r.name,doc_url:r.sourceType==='folder'?null:r.doc||null,source_type:r.sourceType||'document',folder_url:r.sourceType==='folder'?r.folder||null:null,status:r.status||'待开始',notes:r.notes||'',...(r.date?{created_at:r.date+'T12:00:00Z'}:{})};
   if(kind==='product') return {...base,batch_id:r.batch,name:r.name,product_type:r.type||'',folder_url:r.folder||null,source_url:r.source||null,notes:r.notes||''};
   if(kind==='task') return {...base,product_id:r.product,image_type:r.type,planned_count:r.planned,completed_count:r.done,skill_name:r.skill||'',status:r.status||'待开始',output_folder_url:r.output||null,notes:r.notes||''};
   if(kind==='image') return {...base,product_id:r.product,task_group_id:r.task||null,image_name:r.name,image_type:r.type||'其他',drive_url:r.url||null,status:r.status||'待检查'};
@@ -30,7 +30,7 @@ export function toRow(kind,r) {
   throw Error('未知记录类型');
 }
 export function toUi(kind,r,raw) {
-  if(kind==='batch') return {id:r.id,name:r.name,doc:r.doc_url||'',status:r.status,date:r.created_at?.slice(0,10)||'',notes:r.notes||''};
+  if(kind==='batch') return {id:r.id,name:r.name,doc:r.doc_url||'',sourceType:r.source_type||'document',folder:r.folder_url||'',sourceSummary:r.source_summary||{},status:r.status,date:r.created_at?.slice(0,10)||'',notes:r.notes||''};
   if(kind==='product') return {id:r.id,batch:r.batch_id,name:r.name,type:r.product_type||'',folder:r.folder_url||'',source:r.source_url||'',notes:r.notes||''};
   if(kind==='task') return {id:r.id,product:r.product_id,type:r.image_type,planned:r.planned_count,done:r.completed_count||0,status:r.status,skill:r.skill_name||'',output:r.output_folder_url||'',notes:r.notes||''};
   if(kind==='image') return {id:r.id,product:r.product_id,task:r.task_group_id||'',name:r.image_name,type:r.image_type||'其他',url:r.drive_url||'',status:r.status};
@@ -83,7 +83,7 @@ export function backup(raw) {
   return {version:2,exportedAt:new Date().toISOString(),tables:Object.fromEntries(tables.map(t=>[t,raw[t].map(({user_id,...row})=>row)]))};
 }
 const allowedFields={
- batches:['id','name','doc_url','status','notes','created_at','updated_at','deleted_at'],
+ batches:['id','name','doc_url','source_type','folder_url','source_summary','status','notes','created_at','updated_at','deleted_at'],
  products:['id','batch_id','name','product_type','description','generation_method','folder_url','source_url','template_url','font_url','current_stage','status','notes','sort_order','created_at','updated_at','deleted_at'],
  task_groups:['id','product_id','image_type','planned_count','completed_count','skill_name','dependency','status','output_folder_url','notes','sort_order','created_at','updated_at','deleted_at'],
  image_assets:['id','product_id','task_group_id','image_name','image_type','drive_file_id','drive_url','preview_url','status','sort_order','created_at','updated_at','deleted_at'],
