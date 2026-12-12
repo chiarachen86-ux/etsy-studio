@@ -1,49 +1,37 @@
-# Etsy Studio MVP 0.1
+# Etsy Studio MVP 0.2
 
-Etsy 产品图片生产管理工作台（第一阶段前端原型）。
+中文产品图片生产工作台，支持 Google 登录及 Supabase 云端持久化。
 
-## 当前数据状态
+## 当前功能
 
-- **当前版本：本地演示版**
-- 数据保存在当前浏览器的 `localStorage`
-- 尚未连接 Supabase Auth / PostgreSQL
-- 尚未实现跨设备云端同步
-- Google Drive 当前支持手动链接和跳转；自动读取、预览和创建文件夹需要后续 OAuth/API 集成
-- 图片质检当前为人工记录；AI 图片分析尚未接入
-- GitHub Pages 部署需在仓库 Settings → Pages 中选择 GitHub Actions
+- Google 登录；未登录时可明确选择本地演示。
+- 批次、产品、图片任务、单张图片和人工质检记录的增改查。
+- 云端原子保存；记录及关联下级的回收站、恢复、手动永久删除。
+- 云端完整业务 JSON 导出、原子导入，以及任务 CSV 导出。
+- 登录不自动迁移演示数据；原来的 `etsyStudioMvp01` 本地数据保留。
+- 页面重新获得焦点、手动刷新或每 30 秒读取当前账号云端数据。
+- 登录会话仅保存在当前标签页的 sessionStorage；关闭后需重新登录。Google provider token 不持久化，不进入备份。
 
-页面顶部会显示演示模式提示，避免将本地演示数据误认为云端数据。
+Drive 当前仅为手动链接关联，不含 Drive OAuth/API 自动读取；质检为人工记录。回收站 30 天自动清理尚未启用。完成数量由用户记录，单张图片状态不会擅自改变手工数量。
 
-## 已实现
+## 开发与验证
 
-- 生产总览
-- 批次、产品、图片任务的新增和编辑
-- 任务状态和数量管理
-- 生成并复制 ChatGPT 执行指令
-- 手动质检记录
-- 回收站与恢复
-- JSON 备份、JSON 恢复和 CSV 导出
-- 手机/桌面响应式布局
-
-## 本地预览
-
-直接打开 `index.html`，或运行：
-
-```bash
-python -m http.server 8000
+```sh
+npm ci
+npm run check
+python3 -m http.server 8000
 ```
 
-然后访问 `http://localhost:8000`。
+打开 `http://localhost:8000` 查看本地演示。Google 登录使用正式网站精确回调，不在本地预览中跳转。
 
-## 安全
+GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和打包后的 `assets/app.js` 发布到 Pages。
 
-不要将 Supabase Service Role Key、Google OAuth Client Secret、OpenAI API Key、密码或私人令牌提交到仓库或前端代码。后续敏感操作必须通过服务端函数处理。
+## 数据库
 
-## 下一阶段
+新项目依次执行 `supabase/schema.sql`、`supabase/migrations/20261212_cloud_adapter.sql`。现有项目已安装这些结构及策略。
 
-1. 创建 Supabase 项目。
-2. 配置 Google 登录与回调 URL。
-3. 建立 PostgreSQL 表和 RLS 策略。
-4. 将本地数据适配层替换为 Supabase 云端持久化。
-5. 接入 Google Drive API（OAuth）。
-6. 配置回收站自动清理与云端备份。
+原子写入函数 `etsy_apply_changes` 使用 SECURITY INVOKER；它不能绕过调用者 RLS，写入的 `user_id` 一律由 `auth.uid()` 生成，仅允许列出的业务表。未知字段、无权操作和外键错误会让整次调用回滚。恢复备份会为所有记录分配新 ID，并重新关联依赖；保留原有数据，重复恢复会产生副本。
+
+前端仅含 Supabase publishable key。数据库密码、service_role、Google Client Secret 和私人令牌不得写入前端、代码或备份。
+
+部署验证记录见 `docs/cloud-validation.md`。

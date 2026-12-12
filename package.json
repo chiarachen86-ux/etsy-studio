@@ -1,0 +1,32 @@
+{
+  "name": "etsy-studio",
+  "version": "0.2.0",
+  "description": "Etsy Studio：Google 登录与 Supabase 云端生产工作台",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --minify --format=esm --target=es2022 --outfile=assets/app.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node --check src/app.js && node --check src/data.js && npm test && npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chiarachen86-ux/etsy-studio.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/chiarachen86-ux/etsy-studio/issues"
+  },
+  "homepage": "https://github.com/chiarachen86-ux/etsy-studio#readme",
+  "dependencies": {
+    "@supabase/supabase-js": "2.89.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  },
+  "type": "module",
+  "private": true
+}

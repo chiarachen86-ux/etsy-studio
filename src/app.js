@@ -1,0 +1,145 @@
+import {createClient} from '@supabase/supabase-js';
+import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
+import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kindFor,recycleOps,purgeOps,backup,importOps} from './data.js';
+
+const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=["原图","场景图","人物场景图","礼品图","首图","尺寸图","品种选择图","植物选择图","字体/款式选择图","如何定制图","其他"];
+const sample={batches:[{id:"b1",name:"宠物纪念玻璃花盆",doc:"",status:"进行中",date:"2026-12-08",notes:"宠物 Memorial 与 Birthday 系列"}],products:[{id:"p1",batch:"b1",name:"玻璃花盆宠物纪念",type:"玻璃花盆",folder:"",source:"",notes:"宠物纪念与生日主题；图片 1:1。"}],tasks:[{id:"t1",product:"p1",type:"场景图",planned:8,done:0,status:"待开始",skill:"玻璃花盆场景图 Skill",output:"",notes:"单个产品场景图，场景差异化。"},{id:"t2",product:"p1",type:"尺寸图",planned:1,done:0,status:"待开始",skill:"尺寸图 Skill",output:"",notes:"1:1，英文标注。"}],qa:[],trash:[]};
+
+let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',session=null,busy=false,cloudError=false,epoch=0;
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),id=uuid;
+let toastTimer;
+function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
+const storage={getItem:key=>sessionStorage.getItem(key),removeItem:key=>sessionStorage.removeItem(key),setItem(key,value){try{const d=JSON.parse(value);delete d.provider_token;delete d.provider_refresh_token;sessionStorage.setItem(key,JSON.stringify(d))}catch{sessionStorage.setItem(key,value)}}};
+const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'pkce',persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
+function saveDemo(){localStorage.setItem(KEY,JSON.stringify(db))}
+function loadDemo(){try{const d=JSON.parse(localStorage.getItem(KEY));return d&&['batches','products','tasks','qa','trash'].every(k=>Array.isArray(d[k]))?{...emptyDb(),...d}:structuredClone({...sample,images:[]})}catch{return structuredClone({...sample,images:[]})}}
+function chrome(){
+ $('#modeBanner').textContent=mode==='cloud'?'云端模式 · 当前账号的数据保存在 Supabase':mode==='demo'?'本地演示 · 数据只保存在本浏览器，不会自动上传':mode==='loading'?'正在连接 Supabase…':'登录 Google 账号使用云端工作台，也可查看本地演示';
+ $('.aside-foot').textContent=mode==='cloud'?'云端工作台 · MVP 0.2':'Etsy Studio · MVP 0.2';
+ $('#authButton').textContent=session?'退出登录':'Google 登录';$('#authButton').disabled=busy;
+ $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud';$('#refreshCloud').disabled=busy;
+ $('#syncState').textContent=mode==='cloud'?(busy?'正在保存…':cloudError?'云端读取失败':session.user.email||'已登录'):mode==='demo'?'● 本地演示':'未登录';
+}
+function landing(message='登录后即可在不同设备使用同一份数据。'){$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+'<div class="panel"><p>使用 Google 账号登录后，批次、产品、任务和质检记录会保存到云端。</p><p class="muted">本地演示保留在当前浏览器。登录不会自动上传演示记录，Google 登录也不包含 Drive 自动读取授权。</p>'+btn('login','Google 登录','primary')+' '+btn('demo','查看本地演示')+'</div>';chrome()}
+function draw(){if(mode==='cloud'||mode==='demo'){render();if(cloudError)$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
+function settings(){const cloud=mode==='cloud';return head('数据与设置',cloud?'当前账号的 Supabase 云端数据。':'当前浏览器的本地演示数据。')+'<div class="notice">'+(cloud?'刷新或切回页面时读取云端最新数据。备份不含登录凭证；恢复会作为新记录导入当前账号，原有数据会保留。回收站不会自动清理。':'演示数据不会自动上传。登录后可用 JSON 备份导入云端。')+'</div><div class="grid2"><div class="panel"><h3>导出 JSON 备份</h3><p class="muted">导出当前模式的业务数据，不包含密钥或会话。</p>'+btn('json','导出 JSON')+'</div><div class="panel"><h3>导出任务 CSV</h3>'+btn('csv','导出 CSV')+'</div><div class="panel"><h3>恢复 JSON 备份</h3><label for="restore">选择备份文件</label> <input type="file" id="restore" accept="application/json"></div>'+(!cloud?'<div class="panel"><h3>重置演示数据</h3>'+btn('reset','重置本地演示','danger')+'</div>':'<div class="panel"><h3>Drive 与质检</h3><p class="muted">Drive 支持手动链接；自动读取和创建文件夹尚未接入。质检为人工记录。</p></div>')+'</div>'}
+function images(){return head('单张图片','记录每张图片的链接和状态；不上传图片文件到 Supabase。',btn('new-image','＋ 新增图片','primary'))+listToolbar('搜索图片或产品')+'<div class="tablewrap"><table><thead><tr><th>图片名称</th><th>产品</th><th>类型</th><th>状态</th><th>链接</th><th>操作</th></tr></thead><tbody>'+db.images.map(r=>'<tr data-search="'+esc((r.name+' '+pname(r.product)).toLowerCase())+'"><td>'+esc(r.name)+'</td><td>'+esc(pname(r.product))+'</td><td>'+esc(r.type)+'</td><td>'+pill(r.status)+'</td><td>'+(safeUrl(r.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(r.url))+'">打开图片 ↗</a>':'—')+'</td><td><button class="link" data-action="edit-image" data-id="'+esc(r.id)+'">编辑</button> <button class="link" data-action="review-image" data-id="'+esc(r.id)+'">质检</button> <button class="link" data-action="del" data-kind="images" data-id="'+esc(r.id)+'">删除</button></td></tr>').join('')+'</tbody></table></div>'}
+function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产品"}function bname(bid){return db.batches.find(b=>b.id===bid)?.name||"未关联批次"}function pill(s){let c=s==="已完成"||s==="通过"?"green":["待质检","待上传","待最终复核"].includes(s)?"amber":["返工中","已阻塞","返工"].includes(s)?"red":["制作中","进行中"].includes(s)?"blue":"";return '<span class="pill '+c+'">'+esc(s)+'</span>'}
+function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
+function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
+function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
+function dash(){let planned=db.tasks.reduce((s,t)=>s+ +t.planned,0),done=db.tasks.reduce((s,t)=>s+ +t.done,0);return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="notice">' + (mode==='cloud'?'云端模式：仅显示当前账号的数据。图片通过 Drive 链接关联；完成数量由你手动记录。':'本地演示：仅保存在当前浏览器，不会自动上传。') + '</div><div class="stats"><div class="card"><div class="stat-label">生产批次</div><div class="stat-value">'+db.batches.length+'</div></div><div class="card"><div class="stat-label">产品数量</div><div class="stat-value">'+db.products.length+'</div></div><div class="card"><div class="stat-label">计划图片</div><div class="stat-value">'+planned+'</div></div><div class="card"><div class="stat-label">已完成图片</div><div class="stat-value">'+done+'</div><div class="muted">'+(planned?Math.round(done/planned*100):0)+'% 完成率</div></div></div><div class="grid2"><section class="panel"><h3>最近生产批次</h3>'+db.batches.map(b=>{let ps=db.products.filter(p=>p.batch===b.id),ts=db.tasks.filter(t=>ps.some(p=>p.id===t.product)),pl=ts.reduce((s,t)=>s+ +t.planned,0),dn=ts.reduce((s,t)=>s+ +t.done,0),pc=pl?Math.round(dn/pl*100):0;return '<div class="batch"><div class="row"><b>'+esc(b.name)+'</b><span class="muted">'+pc+'%</span></div><div class="bar"><span style="width:'+pc+'%"></span></div><div class="row muted"><span>'+ps.length+' 个产品 · '+pl+' 张计划</span><span>'+dn+'/'+pl+'</span></div></div>'}).join("")+'</section><section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
+function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
+function batches(){return head("需求批次","每份需求文档对应一个生产批次。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>状态</th><th>日期</th><th>操作</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+pill(b.status)+'</td><td>'+esc(b.date)+'</td><td><button class="link" data-action="edit-batch" data-id="'+esc(b.id)+'">编辑</button> <button class="link" data-action="del" data-kind="batches" data-id="'+esc(b.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
+function products(){return head("产品管理","产品归属于批次，集中管理设计要求和 Drive 素材。",btn("new-product","＋ 新建产品","primary"))+listToolbar("搜索产品名称或类型")+'<div class="tablewrap"><table><thead><tr><th>产品名称</th><th>批次</th><th>类型</th><th>任务数</th><th>Drive 文件夹</th><th>操作</th></tr></thead><tbody>'+db.products.map(p=>'<tr data-search="'+esc((p.name+" "+p.type).toLowerCase())+'"><td><b>'+esc(p.name)+'</b><br><span class="muted">'+esc(p.notes)+'</span></td><td>'+esc(bname(p.batch))+'</td><td>'+esc(p.type)+'</td><td>'+db.tasks.filter(t=>t.product===p.id).length+' 类</td><td>'+(safeUrl(p.folder)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.folder))+'">打开 Drive ↗</a>':'—')+'</td><td><button class="link" data-action="add-task" data-id="'+esc(p.id)+'">加任务</button> <button class="link" data-action="edit-product" data-id="'+esc(p.id)+'">编辑</button> <button class="link" data-action="del" data-kind="products" data-id="'+esc(p.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
+function tasks(){return head("图片任务","按类型汇总数量，逐条记录制作进度。",btn("new-task","＋ 新建任务","primary"))+listToolbar("搜索产品、任务类型或 Skill")+'<div class="tablewrap"><table><thead><tr><th>产品</th><th>图片类型</th><th>计划</th><th>完成</th><th>剩余</th><th>进度</th><th>状态</th><th>操作</th></tr></thead><tbody>'+db.tasks.map(t=>'<tr data-search="'+esc((pname(t.product)+" "+t.type+" "+t.skill).toLowerCase())+'"><td>'+esc(pname(t.product))+'</td><td>'+esc(t.type)+'</td><td>'+t.planned+'</td><td>'+t.done+'</td><td>'+Math.max(0,t.planned-t.done)+'</td><td>'+Math.round((t.done/(t.planned||1))*100)+'%</td><td>'+pill(t.status)+'</td><td><button class="link" data-action="copy" data-id="'+esc(t.id)+'">复制指令</button> <button class="link" data-action="edit-task" data-id="'+esc(t.id)+'">编辑</button> <button class="link" data-action="del" data-kind="tasks" data-id="'+esc(t.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
+function qa(){return head("质量检查","人工质检模式；AI 图片分析暂未接入。",btn("new-qa","＋ 新建质检记录","primary"))+'<div class="notice">选择图片后记录通过或返工、问题原因和返工次数。AI 质检尚未接入。</div><div class="panel">'+(db.qa.map(q=>'<div class="batch row"><div><b>'+esc(q.name)+'</b><div class="muted">'+esc(pname(q.product))+' · '+esc(q.type)+' · 返工 '+q.rework+' 次</div></div>'+pill(q.result)+' <button class="link" data-action="edit-qa" data-id="'+esc(q.id)+'">检查</button></div>').join("")||'<div class="empty">暂无质检记录</div>')+'</div>'}
+function trash(){return head("回收站","删除记录可恢复；自动清理尚未启用。",btn("empty-trash","清空回收站","danger"))+'<div class="tablewrap"><table><thead><tr><th>记录</th><th>类型</th><th>删除时间</th><th>操作</th></tr></thead><tbody>'+db.trash.map(x=>'<tr><td>'+esc(x.record.name||x.record.type||"记录")+'</td><td>'+esc(x.kind)+'</td><td>'+new Date(x.deleted).toLocaleString("zh-CN")+'</td><td><button class="link" data-action="restore" data-id="'+esc(x.id)+'">恢复</button> <button class="link" data-action="purge" data-id="'+esc(x.id)+'">永久删除</button></td></tr>').join("")+'</tbody></table></div>'}
+function field(name,label,type="text",value="",full=false,options=[]){let control=type==="select"?'<select id="field-'+name+'" name="'+name+'"><option value="">请选择</option>'+options.map(o=>'<option '+(o.value===value?'selected':'')+' value="'+esc(o.value)+'">'+esc(o.label)+'</option>').join("")+'</select>':type==="textarea"?'<textarea id="field-'+name+'" name="'+name+'">'+esc(value)+'</textarea>':'<input id="field-'+name+'" name="'+name+'" type="'+type+'" value="'+esc(value)+'">';return '<div class="field '+(full?'full':'')+'"><label for="field-'+name+'">'+label+'</label>'+control+'</div>'}
+function openForm(kind,rec=null,defaults={}){edit={kind,id:rec?.id};let v=k=>rec?.[k]??defaults[k]??"",f="";if(kind==="batch")f=field("name","批次名称","text",v("name"),true)+field("doc","Google Docs 链接","url",v("doc"),true)+field("status","状态","select",v("status")||"待开始",false,["待开始","进行中","已完成","已归档"].map(x=>({value:x,label:x})))+field("date","创建日期","date",v("date")||new Date().toISOString().slice(0,10))+field("notes","备注","textarea",v("notes"),true);if(kind==="product")f=field("batch","所属批次","select",v("batch"),true,db.batches.map(x=>({value:x.id,label:x.name})))+field("name","产品名称","text",v("name"))+field("type","产品类型","text",v("type"))+field("folder","产品 Drive 文件夹","url",v("folder"),true)+field("source","参考素材链接","url",v("source"),true)+field("notes","设计要求","textarea",v("notes"),true);if(kind==="task")f=field("product","所属产品","select",v("product"),true,db.products.map(x=>({value:x.id,label:x.name})))+field("type","图片类型","select",v("type"),false,types.map(x=>({value:x,label:x})))+field("planned","计划数量","number",v("planned")===""?1:v("planned"))+field("done","完成数量","number",v("done")||0)+field("status","状态","select",v("status")||"待开始",false,statuses.map(x=>({value:x,label:x})))+field("skill","对应 Skill","text",v("skill"),true)+field("output","输出文件夹","url",v("output"),true)+field("notes","制作要求","textarea",v("notes"),true);if(kind==="image")f=field("product","所属产品","select",v("product"),true,db.products.map(x=>({value:x.id,label:x.name})))+field("name","图片名称","text",v("name"))+field("type","图片类型","select",v("type")||"其他",false,types.map(x=>({value:x,label:x})))+field("task","关联图片任务（可选）","select",v("task"),true,db.tasks.map(t=>({value:t.id,label:pname(t.product)+" · "+t.type})))+field("url","Drive 图片链接","url",v("url"),true)+field("status","图片状态","select",v("status")||"待检查",false,["待检查","制作中","待质检","返工中","已完成"].map(x=>({value:x,label:x})));if(kind==="qa")f=field("product","所属产品","select",v("product"),true,db.products.map(x=>({value:x.id,label:x.name})))+field("name","图片名称","text",v("name"))+field("type","图片类型","select",v("type"),false,types.map(x=>({value:x,label:x})))+field("url","Drive 图片链接","url",v("url"),true)+field("result","质检结果","select",v("result")||"待检查",false,["待检查","通过","返工"].map(x=>({value:x,label:x})))+field("rework","返工次数","number",v("rework")||0)+field("issues","问题描述","textarea",v("issues"),true);$("#formTitle").textContent=(rec?"编辑":"新增")+({batch:"批次",product:"产品",task:"图片任务",qa:"质检记录",image:"单张图片"}[kind]);$("#fields").innerHTML=f;$("#modal").classList.add("open")}
+
+async function loadCloud(){
+ const ticket=++epoch,owner=session?.user.id;if(!owner)return;
+ const next=emptyTables();
+ try{await Promise.all(tables.map(async table=>{
+  for(let start=0;;start+=500){const {data,error}=await client.from(table).select('*').order(table==='profiles'?'user_id':'id').range(start,start+499);if(error)throw error;next[table].push(...data);if(data.length<500)break;}
+ }));}catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;draw()}throw e}
+ if(ticket!==epoch||owner!==session?.user.id)return;
+ raw=next;db=toDb(raw);cloudError=false;draw();
+}
+async function run(fn){if(busy)return;busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
+async function apply(operations){
+ if(mode!=='cloud'||!session||cloudError)throw Error('请先登录并刷新云端数据');
+ const {error}=await client.rpc('etsy_apply_changes',{operations});if(error)throw error;
+ try{await loadCloud()}catch(e){cloudError=true;draw();throw Error('写入已成功，但读取最新数据失败。请刷新，不要重复提交。')}
+}
+async function persist(kind,r,isEdit){
+ validate(kind,r);
+ if(kind==='image'&&r.task&&!db.tasks.some(t=>t.id===r.task&&t.product===r.product))throw Error('图片任务必须属于同一产品');
+ if(mode==='demo'){
+  const col=Object.keys(kindFor).find(k=>kindFor[k]===kind),index=db[col].findIndex(x=>x.id===r.id);
+  if(index>=0)db[col][index]=r;else db[col].push(r);saveDemo();draw();return;
+ }
+ const ops=[],now=new Date().toISOString();
+ if(kind==='qa'){
+  const imageId=r.image||uuid(),existing=raw.image_assets.find(i=>i.id===imageId);r.image=imageId;
+  const imageRow={...toRow('image',r),id:imageId,updated_at:now};
+  if(existing) {delete imageRow.status;if(existing.product_id===r.product)delete imageRow.task_group_id;}
+  ops.push({table:'image_assets',action:existing?'update':'insert',row:imageRow});
+ }
+ const row={...toRow(kind,r),updated_at:now};if(isEdit)delete row.created_at;
+ ops.push({table:tableFor[kind],action:isEdit?'update':'insert',row});
+ await apply(ops);
+}
+async function remove(col,recordId,restore=false){
+ if(mode==='cloud')return apply(recycleOps(raw,kindFor[col],recordId,restore));
+ if(restore){const x=db.trash.find(x=>x.id===recordId);if(x){db[x.kind].push(x.record);db.trash=db.trash.filter(r=>r.id!==recordId)}}
+ else {const rec=db[col].find(r=>r.id===recordId);if(rec){db[col]=db[col].filter(r=>r.id!==recordId);db.trash.push({id:uuid(),kind:col,record:rec,deleted:new Date().toISOString()})}}
+ saveDemo();draw();
+}
+async function purge(items){
+ if(mode==='cloud'){
+  // Child-first ordering keeps task-group foreign keys valid during a batch purge.
+  const rank={qa:0,images:1,tasks:2,products:3,batches:4};
+  const deletingImages=new Set(items.filter(x=>x.kind==='images').map(x=>x.record.id));
+  const ops=[...items].sort((a,b)=>rank[a.kind]-rank[b.kind]).flatMap(x=>purgeOps(raw,kindFor[x.kind],x.id)).filter(op=>!(op.table==='image_assets'&&op.action==='update'&&deletingImages.has(op.row.id)));
+  if(ops.length)await apply(ops);
+ }else{const ids=new Set(items.map(x=>x.id));db.trash=db.trash.filter(x=>!ids.has(x.id));saveDemo();draw()}
+}
+async function login(){
+ if(location.origin!==new URL(siteUrl).origin){msg('本地预览仅用于演示。请到正式网站测试 Google 登录。');return;}
+ const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:siteUrl,scopes:'openid email profile'}});if(error)throw error;
+}
+$('#authButton').onclick=()=>run(async()=>{
+ if(!session)return login();
+ if(!confirm('退出当前账号？云端记录会保留。'))return;
+ const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;
+ ++epoch;session=null;raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
+});
+function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
+$('#demoButton').onclick=enterDemo;
+$('#refreshCloud').onclick=()=>run(async()=>{try{await loadCloud();msg('已读取云端最新数据')}catch(e){cloudError=true;draw();throw e}});
+$('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
+$('#cancel').onclick=()=>{if(!busy){$('#modal').classList.remove('open');edit=null}};
+$('#menu').onclick=()=>$('#side').classList.toggle('open');
+$('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){view=b.dataset.view;draw()}};
+$('#root').onclick=e=>{
+ const b=e.target.closest('[data-action]');if(!b||busy)return;
+ const a=b.dataset.action,i=b.dataset.id,col=b.dataset.kind;
+ if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
+ if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
+ if(a.startsWith('new-')){const kind=a.slice(4);if(tableFor[kind])openForm(kind);return}
+ if(a.startsWith('edit-')){const kind=a.slice(5),c=Object.keys(kindFor).find(k=>kindFor[k]===kind);if(c)openForm(kind,db[c].find(x=>x.id===i));return}
+ if(a==='add-task'){openForm('task',null,{product:i});return}
+ if(a==='review-image'){const image=db.images.find(r=>r.id===i),review=db.qa.find(q=>q.image===i);if(review)openForm('qa',review);else{openForm('qa',null,{product:image.product,name:image.name,type:image.type,url:image.url});edit.image=i;}return}
+ if(a==='json'){download('etsy-studio-'+mode+'-backup.json',JSON.stringify(mode==='cloud'?backup(raw):{version:1,data:db},null,2),'application/json');return}
+ if(a==='csv'){const rows=[['产品','类型','计划','完成','状态','Skill'],...db.tasks.map(t=>[pname(t.product),t.type,t.planned,t.done,t.status,t.skill])];const cell=x=>{let s=String(x??'');if(/^[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};download('etsy-studio-tasks.csv','\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8');return}
+ if(a==='copy'){const t=db.tasks.find(t=>t.id===i),p=db.products.find(p=>p.id===t.product);if(!p){msg('请先恢复或关联产品');return}const text=`请调用现有「${t.skill||'待指定 Skill'}」执行任务。\n产品：${p.name}\n类型：${t.type}\n数量：${t.planned}\n设计要求：${p.notes}\n任务要求：${t.notes}\n原图文件夹：${p.source}\n输出文件夹：${t.output}\n请按现有 Skill 命名，完成后反馈实际生成和上传数量。`;navigator.clipboard.writeText(text).then(()=>msg('任务指令已复制')).catch(()=>prompt('复制任务指令',text));return}
+ run(async()=>{
+  if(a==='del'&&confirm('将记录及仍在使用的下级记录移入回收站？'))await remove(col,i);
+  if(a==='restore'){const item=db.trash.find(x=>x.id===i);if(item)await remove(item.kind,mode==='cloud'?item.record.id:item.id,true)}
+  if(a==='purge'&&confirm('永久删除此记录及关联记录？无法恢复。')){const item=db.trash.find(x=>x.id===i);if(item)await purge([item])}
+  if(a==='empty-trash'&&confirm('永久清空回收站及其中记录关联的数据？无法恢复。'))await purge(db.trash);
+  if(a==='reset'&&mode==='demo'&&confirm('覆盖本浏览器演示记录？云端数据不受影响。')){db=structuredClone({...sample,images:[]});saveDemo();draw()}
+ });
+};
+$('#root').addEventListener('input',e=>{if(e.target.id==='search'){const q=e.target.value.toLowerCase();document.querySelectorAll('tbody tr').forEach(r=>r.hidden=!(r.dataset.search||'').includes(q))}});
+$('#root').addEventListener('change',e=>{if(e.target.id!=='restore'||busy)return;const f=e.target.files[0];e.target.value='';if(!f)return;if(f.size>10*1024*1024){msg('备份文件不能超过 10 MB');return}run(async()=>{
+ const parsed=JSON.parse(await f.text());
+ if(mode==='cloud') {const ops=importOps(parsed);if(!ops.length){msg('备份没有可导入的记录');return}if(!confirm(`将 ${ops.length} 条记录作为新记录导入当前账号？原记录会保留，重复导入会产生副本。`))return;await apply(ops);msg('备份已完整导入云端')}
+ else {if(parsed.version===2)throw Error('云端备份请登录后恢复');const d=parsed.data||parsed;importOps(parsed);if(!confirm('用备份覆盖当前浏览器的演示数据？'))return;db={...emptyDb(),...d};saveDemo();draw();msg('备份已恢复到本地演示')}
+})});
+function download(name,text,type){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([text],{type}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
+let authTicket=0;
+async function setSession(next){
+ if(next?.user.id===session?.user.id&&mode==='cloud'){session=next;chrome();return}
+ const ticket=++authTicket;++epoch;session=next;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open');
+ if(!next){mode='signedout';cloudError=false;draw();return}
+ mode='cloud';cloudError=true;$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
+ try{await loadCloud();if(ticket!==authTicket)return;const {error}=await client.from('profiles').upsert({user_id:next.user.id,display_name:next.user.user_metadata.full_name||'',avatar_url:next.user.user_metadata.avatar_url||'',updated_at:new Date().toISOString()},{onConflict:'user_id'});if(error)msg('已登录，但个人资料保存失败：'+error.message)}catch(e){if(ticket===authTicket){cloudError=true;draw();msg('云端连接失败：'+e.message)}}
+}
+client.auth.onAuthStateChange((event,next)=>{setTimeout(()=>setSession(next),0)});
+window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit)run(()=>loadCloud())});
+setInterval(()=>{if(document.visibilityState==='visible'&&mode==='cloud'&&!busy&&!edit)run(()=>loadCloud())},30000);
+landing();
+client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landing('登录状态检查失败，请重试。');msg(error.message)}else setSession(data.session)}).catch(()=>{mode='signedout';landing('连接失败，请检查网络后重试。')});
