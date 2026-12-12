@@ -5,7 +5,7 @@ import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kin
 const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=["原图","场景图","人物场景图","礼品图","首图","尺寸图","品种选择图","植物选择图","字体/款式选择图","如何定制图","其他"];
 const sample={batches:[{id:"b1",name:"宠物纪念玻璃花盆",doc:"",status:"进行中",date:"2026-12-08",notes:"宠物 Memorial 与 Birthday 系列"}],products:[{id:"p1",batch:"b1",name:"玻璃花盆宠物纪念",type:"玻璃花盆",folder:"",source:"",notes:"宠物纪念与生日主题；图片 1:1。"}],tasks:[{id:"t1",product:"p1",type:"场景图",planned:8,done:0,status:"待开始",skill:"玻璃花盆场景图 Skill",output:"",notes:"单个产品场景图，场景差异化。"},{id:"t2",product:"p1",type:"尺寸图",planned:1,done:0,status:"待开始",skill:"尺寸图 Skill",output:"",notes:"1:1，英文标注。"}],qa:[],trash:[]};
 
-let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',session=null,busy=false,cloudError=false,epoch=0;
+let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',session=null,busy=false,reading=0,cloudError=false,epoch=0;
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),id=uuid;
 let toastTimer;
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
@@ -16,9 +16,9 @@ function loadDemo(){try{const d=JSON.parse(localStorage.getItem(KEY));return d&&
 function chrome(){
  $('#modeBanner').textContent=mode==='cloud'?'云端模式 · 当前账号的数据保存在 Supabase':mode==='demo'?'本地演示 · 数据只保存在本浏览器，不会自动上传':mode==='loading'?'正在连接 Supabase…':'登录 Google 账号使用云端工作台，也可查看本地演示';
  $('.aside-foot').textContent=mode==='cloud'?'云端工作台 · MVP 0.2':'Etsy Studio · MVP 0.2';
- $('#authButton').textContent=session?'退出登录':'Google 登录';$('#authButton').disabled=busy;
- $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud';$('#refreshCloud').disabled=busy;
- $('#syncState').textContent=mode==='cloud'?(busy?'正在保存…':cloudError?'云端读取失败':session.user.email||'已登录'):mode==='demo'?'● 本地演示':'未登录';
+ $('#authButton').textContent=session?'退出登录':'Google 登录';$('#authButton').disabled=busy||reading>0;
+ $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud';$('#refreshCloud').disabled=busy||reading>0;
+ $('#syncState').textContent=mode==='cloud'?(busy?'正在处理…':reading?'正在读取云端…':cloudError?'云端读取失败':session.user.email||'已登录'):mode==='demo'?'● 本地演示':'未登录';
 }
 function landing(message='登录后即可在不同设备使用同一份数据。'){$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+'<div class="panel"><p>使用 Google 账号登录后，批次、产品、任务和质检记录会保存到云端。</p><p class="muted">本地演示保留在当前浏览器。登录不会自动上传演示记录，Google 登录也不包含 Drive 自动读取授权。</p>'+btn('login','Google 登录','primary')+' '+btn('demo','查看本地演示')+'</div>';chrome()}
 function draw(){if(mode==='cloud'||mode==='demo'){render();if(cloudError)$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
@@ -40,13 +40,20 @@ function openForm(kind,rec=null,defaults={}){edit={kind,id:rec?.id};let v=k=>rec
 
 async function loadCloud(){
  const ticket=++epoch,owner=session?.user.id;if(!owner)return;
- const next=emptyTables();
- try{await Promise.all(tables.map(async table=>{
-  for(let start=0;;start+=500){const {data,error}=await client.from(table).select('*').order(table==='profiles'?'user_id':'id').range(start,start+499);if(error)throw error;next[table].push(...data);if(data.length<500)break;}
- }));}catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;draw()}throw e}
- if(ticket!==epoch||owner!==session?.user.id)return;
- raw=next;db=toDb(raw);cloudError=false;draw();
+ const next=emptyTables();reading++;chrome();
+ try{
+  await Promise.all(tables.map(async table=>{
+   for(let start=0;;start+=500){const {data,error}=await client.from(table).select('*').order(table==='profiles'?'user_id':'id').range(start,start+499);if(error)throw error;next[table].push(...data);if(data.length<500)break;}
+  }));
+  if(ticket!==epoch||owner!==session?.user.id)return;
+  const changed=cloudError||JSON.stringify(raw)!==JSON.stringify(next);
+  raw=next;db=toDb(raw);cloudError=false;
+  // A routine poll must not close navigation, clear search or interrupt a form.
+  if(changed&&!edit&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
+ }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit)draw()}throw e}
+ finally{reading--;chrome()}
 }
+async function refreshInBackground(){if(mode!=='cloud'||busy||reading||edit)return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
 async function run(fn){if(busy)return;busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
 async function apply(operations){
  if(mode!=='cloud'||!session||cloudError)throw Error('请先登录并刷新云端数据');
@@ -99,7 +106,7 @@ $('#authButton').onclick=()=>run(async()=>{
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
 $('#refreshCloud').onclick=()=>run(async()=>{try{await loadCloud();msg('已读取云端最新数据')}catch(e){cloudError=true;draw();throw e}});
-$('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
+$('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;draw();msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
 $('#cancel').onclick=()=>{if(!busy){$('#modal').classList.remove('open');edit=null}};
 $('#menu').onclick=()=>$('#side').classList.toggle('open');
 $('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){view=b.dataset.view;draw()}};
@@ -139,7 +146,7 @@ async function setSession(next){
  try{await loadCloud();if(ticket!==authTicket)return;const {error}=await client.from('profiles').upsert({user_id:next.user.id,display_name:next.user.user_metadata.full_name||'',avatar_url:next.user.user_metadata.avatar_url||'',updated_at:new Date().toISOString()},{onConflict:'user_id'});if(error)msg('已登录，但个人资料保存失败：'+error.message)}catch(e){if(ticket===authTicket){cloudError=true;draw();msg('云端连接失败：'+e.message)}}
 }
 client.auth.onAuthStateChange((event,next)=>{setTimeout(()=>setSession(next),0)});
-window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit)run(()=>loadCloud())});
-setInterval(()=>{if(document.visibilityState==='visible'&&mode==='cloud'&&!busy&&!edit)run(()=>loadCloud())},30000);
+window.addEventListener('focus',refreshInBackground);
+setInterval(()=>{if(document.visibilityState==='visible')refreshInBackground()},30000);
 landing();
 client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landing('登录状态检查失败，请重试。');msg(error.message)}else setSession(data.session)}).catch(()=>{mode='signedout';landing('连接失败，请检查网络后重试。')});
