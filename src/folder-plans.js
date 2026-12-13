@@ -9,10 +9,10 @@ function override(summary,folder){
 }
 export function folderPlans(summary,folder){
  const manual=summary.analysis?.imageBasis==='folder-count'?{}:override(summary,folder)||{};
- return Object.fromEntries(summaryTypes.map(type=>[type,{planned:manual[type]??((summary.analysis?.mode==='document-plan'||summary.analysis?.imageBasis==='document-plan')?folder.types?.[type]?.planned??0:0)}]));
+ return Object.fromEntries(summaryTypes.map(type=>[type,{planned:manual[type]??((summary.analysis?.mode==='document-plan'||['document-plan','shared-template'].includes(summary.analysis?.imageBasis))?folder.types?.[type]?.planned??0:0)}]));
 }
 export function planTotal(summary){
- const analysis=summary?.analysis;if(!analysis)return null;if(analysis.mode==='separated-demands'&&analysis.imageBasis!=='document-plan')return 0;
+ const analysis=summary?.analysis;if(!analysis)return null;if(analysis.mode==='separated-demands'&&!['document-plan','shared-template'].includes(analysis.imageBasis))return 0;
  const groups=analysis.mode==='separated-demands'?alignImageGroups(analysis).groups:analysis.groups?.length?analysis.groups:analysis.folders||[];
  return groups.reduce((sum,g)=>sum+summaryTypes.reduce((n,type)=>n+folderPlans(summary,g)[type].planned,0),0);
 }

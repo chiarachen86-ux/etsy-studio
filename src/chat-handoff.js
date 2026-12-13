@@ -11,14 +11,14 @@ export async function bridgePing(timeout=700){return (await bridgeInfo(timeout))
 export async function queueAnalysis({batchId,documentUrl,target,onJob,imageRequirement,saveAddress}){
  const options=normalizeDemandOptions({imageRequirement,saveAddress});const job={id:crypto.randomUUID(),batchId,documentUrl:normalizeSourceUrl(documentUrl,'文件夹需求文档链接',{optional:true}),...options,target:chatTarget(target),prompt:analysisPrompt(documentUrl,options)};onJob?.(job);
  const info=await bridgeInfo();if(!info.available)return {available:false,job};
- if(info.promptVersion<PROMPT_VERSION)return {available:true,accepted:false,error:'当前扩展版本为 '+info.version+'，不支持新版分析指令。请重新加载或更新到 1.2.1，然后刷新工作台再重试。',job};
+ if(info.promptVersion<PROMPT_VERSION)return {available:true,accepted:false,error:'当前扩展版本为 '+info.version+'，不支持新版分析指令。请重新加载或更新到 1.3.0，然后刷新工作台再重试。',job};
  return new Promise(resolve=>{const timeout=setTimeout(()=>{cleanup();resolve({available:true,accepted:false,error:'扩展未确认接收。为避免重复发送，请先检查 ChatGPT 对话。',job})},15000);const handler=e=>{if(e.source!==window||e.origin!==location.origin||e.data?.channel!==BRIDGE_CHANNEL||e.data.id!==job.id||e.data.type!=='ACK')return;cleanup();resolve({available:true,accepted:!!e.data.ok,error:e.data.error,job})};function cleanup(){clearTimeout(timeout);window.removeEventListener('message',handler)}window.addEventListener('message',handler);window.postMessage({channel:BRIDGE_CHANNEL,type:'QUEUE',job},location.origin)})
 }
 export async function readLatestAnalysis(target){
- const info=await bridgeInfo();if(!info.available)throw Error('请在安装扩展的 Chrome 中同步需求');if(info.promptVersion<6)throw Error('请更新或重新加载扩展到 1.2.1 并刷新工作台，才能同步两类需求');
+ const info=await bridgeInfo();if(!info.available)throw Error('请在安装扩展的 Chrome 中同步需求');if(info.promptVersion<6)throw Error('请更新或重新加载扩展到 1.3.0 并刷新工作台，才能同步两类需求');
  const id=crypto.randomUUID();
  return new Promise((resolve,reject)=>{
-  const timer=setTimeout(()=>{cleanup();reject(Error('读取超时，请重新加载 1.2.1扩展，并刷新工作台'))},12000);
+  const timer=setTimeout(()=>{cleanup();reject(Error('读取超时，请重新加载 1.3.0扩展，并刷新工作台'))},12000);
   function cleanup(){clearTimeout(timer);window.removeEventListener('message',receive)}
   function receive(e){if(e.source!==window||e.origin!==location.origin||e.data?.channel!==BRIDGE_CHANNEL||e.data.type!=='ANALYSIS_DATA'||e.data.id!==id)return;cleanup();e.data.ok?resolve(e.data.data):reject(Error(e.data.error||'读取分析失败'))}
   window.addEventListener('message',receive);window.postMessage({channel:BRIDGE_CHANNEL,type:'READ_ANALYSIS',target:chatTarget(target),id},location.origin);

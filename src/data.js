@@ -9,7 +9,7 @@ export function safeUrl(value) {
   try { const u=new URL(value); return ['https:','http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; }
 }
 export function validate(kind, r) {
-  if(kind==='batch'&&r.imageRequirement){const {kind:source,url}=r.imageRequirement;if(!['none','document','folder'].includes(source))throw Error('请选择图片需求来源');if(source!=='none'&&(!url||!safeUrl(url)))throw Error('请填写完整的图片需求链接');}
+  if(kind==='batch'&&r.imageRequirement){const {kind:source,url,usage}=r.imageRequirement;if(!['none','document','folder'].includes(source))throw Error('请选择图片需求来源');if(source!=='none'&&(!url||!safeUrl(url)))throw Error('请填写完整的图片需求链接');if(usage!==undefined){if(source!=='folder'||usage!=='shared-template')throw Error('图片需求模板模式无效');const parsed=new URL(url);if(parsed.protocol!=='https:'||parsed.hostname!=='drive.google.com'||parsed.username||parsed.password||!/^\/drive\/(?:u\/\d+\/)?folders\/[A-Za-z0-9_-]+\/?$/.test(parsed.pathname))throw Error('共用图片需求模板须为 Google Drive 文件夹链接');}}
   if (['batch','product'].includes(kind) && !r.name?.trim()) throw Error('请填写名称');
   if (kind==='product' && !r.batch) throw Error('请选择所属批次');
   if (['task','image','qa'].includes(kind) && !r.product) throw Error('请选择所属产品');

@@ -1,4 +1,5 @@
 import {summaryTypes} from './analysis-summary.js';
+import {sharedTemplateGroups} from './shared-image-template.js';
 
 function driveId(folder){
  try{const url=new URL(folder?.url||'');return url.hostname==='drive.google.com'?url.pathname.match(/\/drive\/(?:u\/\d+\/)?folders\/([^/?#]+)/)?.[1]||'':''}catch{return ''}
@@ -36,6 +37,7 @@ function emptyGroup(folder,basis){
 export function alignImageGroups(analysis={}){
  const folders=Array.isArray(analysis.folders)?analysis.folders:[];
  const sources=Array.isArray(analysis.groups)?analysis.groups:[];
+ if(analysis.imageBasis==='shared-template')return {groups:sharedTemplateGroups(folders,analysis.imageTemplate),unmatchedSources:[]};
  if(!folders.length)return {groups:[...sources],unmatchedSources:[]};
  const matches=new Map(),used=new Set();
  for(const key of [driveId,normalizedName,englishTheme]){

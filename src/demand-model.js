@@ -1,4 +1,6 @@
 import {summaryTypes} from './analysis-summary.js';
+import {makeSharedImageTemplate,sharedTemplateAnalysis} from './shared-image-template.js';
+export {applySharedImageTemplate} from './shared-image-template.js';
 
 const schema='etsy-demands-v1';
 const isObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -6,7 +8,9 @@ const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
 
 export function getImageRequirement(record={}){
  const input=record.imageRequirement??record.sourceSummary?.imageRequirement??{};
- return {kind:input.kind||'document',url:String(input.url||'').trim()};
+ const kind=input.kind||'document';
+ if(input.usage!==undefined&&(kind!=='folder'||input.usage!=='shared-template'))throw Error('图片需求模板模式无效');
+ return {kind,url:String(input.url||'').trim(),...(input.usage==='shared-template'?{usage:'shared-template'}:{})};
 }
 function url(value,label,{folder=false,optional=false}={}){
  if(optional&&(value===undefined||value===null||value===''))return '';
@@ -116,13 +120,20 @@ export function parseDemandAnalysis(payload,record={}){
  if(!isObject(data)||data.schema!==schema)throw Error('需求结果版本不支持，请重新分析');
  const confirmedFolderSource=matchingSource(data.folderSource,folderSource,'document','文件夹需求文档');
  if(!isObject(data.imageSource)||data.imageSource.kind!==kind)throw Error('图片需求来源类型与该批次不一致');
+ if(data.imageSource.usage!==input.usage)throw Error('图片需求模板模式与该批次不一致，请重新分析');
  const confirmedImageSource=matchingSource(data.imageSource.url,input.url,kind,'图片需求来源');
- const basis=kind==='document'?'document-plan':kind==='folder'?'folder-count':'none';
+ const basis=input.usage==='shared-template'?'shared-template':kind==='document'?'document-plan':kind==='folder'?'folder-count':'none';
  const folders=folderList(data.folderRequirements,'文件夹需求');
- const groups=folderList(data.imageRequirements,'图片需求',{images:true,basis});
  if(!folderSource&&folders.length)throw Error('未提供文件夹需求文档，不能推定文件夹需求');
- if(kind==='none'&&groups.length)throw Error('未提供图片需求来源，不能推定图片数量');
  if(own(data,'folderCount')&&quantity(data.folderCount,'文件夹总数')!==folders.length)throw Error('文件夹总数与清单不一致，未同步');
+ if(basis==='shared-template'){
+  if(!Array.isArray(data.imageRequirements)||data.imageRequirements.length)throw Error('共用图片需求只应输出一份模板，图片需求分组清单须为空');
+  if(!isObject(data.imageTemplate))throw Error('缺少完整的共用图片需求模板，请重新分析');
+  const template=makeSharedImageTemplate(data.imageTemplate.types,{sourceUrl:confirmedImageSource,total:data.imageTemplate.total,otherImageCount:data.imageTemplate.otherImageCount??0});
+  return sharedTemplateAnalysis({folders,folderSource:confirmedFolderSource,documentUrl:confirmedFolderSource,notes:notes(data.notes),warnings:[],source:'chatgpt',syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'共用图片需求模板分析').slice(0,200)},template);
+ }
+ const groups=folderList(data.imageRequirements,'图片需求',{images:true,basis});
+ if(kind==='none'&&groups.length)throw Error('未提供图片需求来源，不能推定图片数量');
  const channel=basis==='document-plan'?'planned':'existing';
  const types=Object.fromEntries(summaryTypes.map(type=>[type,{[channel]:sum(groups.map(group=>group.types[type][channel]))}]));
  const total=sum(groups.map(group=>group[channel==='planned'?'plannedTotal':'existingTotal']));

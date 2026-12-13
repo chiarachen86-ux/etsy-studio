@@ -1,7 +1,7 @@
 import {createDriveFolder,driveCreateScope} from './folder-create.js';
 import {assertFolderCreateRequest,folderCreationRecord,createLocalFolder,matchingFolderAuthorization} from './folder-destination.js';
 import {folderBatchRequest,assertFolderBatchRequest} from './folder-batch.js';
-import {parseDemandAnalysis,getImageRequirement} from './demand-model.js';
+import {parseDemandAnalysis,getImageRequirement,applySharedImageTemplate} from './demand-model.js';
 import {saveFolderPlanCount} from './folder-plans.js';
 import {renameFolder} from './folder-names.js';
 import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
@@ -77,7 +77,7 @@ async function apply(operations){
  try{await loadCloud()}catch(e){cloudError=true;draw();throw Error('写入已成功，但读取最新数据失败。请刷新，不要重复提交。')}
 }
 async function persist(kind,r,isEdit){
- if(kind==='batch'&&'imageKind' in r){r.imageRequirement={kind:r.imageKind,url:r.imageKind==='none'?'':String(r.imageUrl||'').trim()};delete r.imageKind;delete r.imageUrl;}
+ if(kind==='batch'&&'imageKind' in r){const template=r.imageKind==='folder-template';r.imageRequirement={kind:template?'folder':r.imageKind,url:r.imageKind==='none'?'':String(r.imageUrl||'').trim(),...(template?{usage:'shared-template'}:{})};delete r.imageKind;delete r.imageUrl;}
  validate(kind,r);
  if(kind==='batch'&&!isEdit&&r.sourceType==='folder'){
   if(!$('#folderConfirmed')?.checked)throw Error('请先核对分类数量并勾选确认');
@@ -100,7 +100,14 @@ async function persist(kind,r,isEdit){
  }
  if(kind==='batch'&&!isEdit)r.name=batchDateName(r.date);
  const row={...toRow(kind,r),updated_at:now};if(isEdit)delete row.created_at;
- if(kind==='batch'&&isEdit){const previous=raw.batches.find(b=>b.id===r.id);if(previous&&((previous.doc_url||'')!==(row.doc_url||'')||JSON.stringify(previous.source_summary?.imageRequirement||{kind:'none',url:''})!==JSON.stringify(r.imageRequirement||{kind:'none',url:''}))){row.source_summary={...previous.source_summary,...row.source_summary};delete row.source_summary.analysis;if(JSON.stringify(previous.source_summary?.imageRequirement||{kind:'none',url:''})!==JSON.stringify(r.imageRequirement||{kind:'none',url:''}))delete row.source_summary.folderPlanOverrides;}}
+ if(kind==='batch'&&isEdit){
+  const previous=raw.batches.find(b=>b.id===r.id),old=previous?.source_summary;
+  if(previous&&((previous.doc_url||'')!==(row.doc_url||'')||JSON.stringify(old?.imageRequirement||{kind:'none',url:''})!==JSON.stringify(r.imageRequirement||{kind:'none',url:''}))){
+   row.source_summary={...old,...row.source_summary};let sameFolder=false;try{sameFolder=driveFolder(old?.analysis?.imageSource?.url||'').id===driveFolder(r.imageRequirement?.url||'').id}catch{}
+   if((previous.doc_url||'')===(row.doc_url||'')&&r.imageRequirement?.usage==='shared-template'&&old?.analysis?.imageBasis==='folder-count'&&sameFolder){row.source_summary=applySharedImageTemplate(row.source_summary,r.imageRequirement);delete analysisSyncStates[r.id];if(lastAnalysisJob?.batchId===r.id)lastAnalysisJob=null}
+   else{delete row.source_summary.analysis;if(JSON.stringify(old?.imageRequirement||{kind:'none',url:''})!==JSON.stringify(r.imageRequirement||{kind:'none',url:''}))delete row.source_summary.folderPlanOverrides;}
+  }
+ }
  ops.push({table:tableFor[kind],action:isEdit?'update':'insert',row});
  await apply(ops);
 }
@@ -312,10 +319,10 @@ async function performFolderCreation(request){
 
 function batchFields(rec,defaults={}){
  if(rec?.sourceType==='folder')return legacyBatchFields(rec,defaults);
- const date=rec?.date||defaults.date||today(),image=getImageRequirement(rec||defaults),kind=image.url?image.kind:'none';
+ const date=rec?.date||defaults.date||today(),image=getImageRequirement(rec||defaults),kind=image.url?(image.usage==='shared-template'?'folder-template':image.kind):'none';
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date,true)+'<input type="hidden" id="field-sourceType" name="sourceType" value="document">'+
  '<div class="field full"><h3>1. 文件夹需求</h3><p class="muted">用于分析需要几个文件夹、每个文件夹叫什么名字。</p></div>'+field('doc','文件夹需求文档链接','url',rec?.doc||defaults.doc||'',true)+
- '<div class="field full"><h3>2. 图片需求</h3><p class="muted">图片需求文档用于分析要制作哪些图片；图片文件夹链接用于统计已有图片数量。两个需求可以分别提供。</p></div>'+field('imageKind','图片需求来源','select',kind,true,[{value:'none',label:'暂不填写'},{value:'document',label:'图片需求文档'},{value:'folder',label:'图片文件夹链接'}])+field('imageUrl',kind==='folder'?'图片文件夹链接':'图片需求文档链接','url',image.url||'',true)+
+ '<div class="field full"><h3>2. 图片需求</h3><p class="muted">图片模板文件夹中的类型和数量，作为上方每个大文件夹共用的制作需求；也可提供图片需求文档。</p></div>'+field('imageKind','图片需求来源','select',kind,true,[{value:'none',label:'暂不填写'},{value:'document',label:'图片需求文档'},{value:'folder-template',label:'图片模板文件夹（全部共用）'},{value:'folder',label:'图片文件夹（仅盘点已有图片）'}])+field('imageUrl',kind==='folder-template'?'共用图片模板链接':kind==='folder'?'图片文件夹链接':'图片需求文档链接','url',image.url||'',true)+
  field('saveAddress','文件保存地址','text',rec?.saveAddress||defaults.saveAddress||'',true)+'<div class="field full muted">填写保存本批次文件的 Google Drive 文件夹链接或本地路径。点击“确认创建全部文件夹”，将按上方全部名称依次创建；已有同名文件夹会复用，本地目录只需选择一次。</div>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true)+
  '<div class="field full"><span id="docBridgeInfo" class="notice"></span><p class="muted">保存仅保存资料；点击生产总览的“分析需求”后，将两部分需求一起发送到指定 GPT 对话。</p></div>';
 }
@@ -328,7 +335,7 @@ function legacyBatchFields(rec,defaults={}){
 function setupBatchForm(rec){
  sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;
  if($('#field-imageKind')){
-  const showImage=()=>{const kind=$('#field-imageKind').value,input=$('#field-imageUrl');input.closest('.field').hidden=kind==='none';input.disabled=kind==='none';input.required=kind!=='none';input.previousElementSibling.textContent=kind==='folder'?'图片文件夹链接':'图片需求文档链接';};
+  const showImage=()=>{const kind=$('#field-imageKind').value,input=$('#field-imageUrl');input.closest('.field').hidden=kind==='none';input.disabled=kind==='none';input.required=kind!=='none';input.previousElementSibling.textContent=kind==='folder-template'?'共用图片模板链接':kind==='folder'?'图片文件夹链接':'图片需求文档链接';};
   $('#field-imageKind').onchange=showImage;showImage();
   $('#field-date').onchange=()=>{try{$('#field-name').value=batchDateName($('#field-date').value)}catch(e){msg(e.message)}};return;
  }
@@ -411,11 +418,11 @@ window.addEventListener('message',event=>{
 
 let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
 function renderBridgeState(){
- const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.2.1'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.3.0'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
  if($('#bridgeState'))$('#bridgeState').textContent=text;
- if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.2.1，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
+ if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持共用图片模板指令，请更新或重新加载到 1.3.0，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
 }
-async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=7;renderBridgeState()}finally{bridgeProbeRunning=false}}
+async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=8;renderBridgeState()}finally{bridgeProbeRunning=false}}
 $('#checkBridge').onclick=checkBridgeConnection;
 window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);
@@ -425,6 +432,7 @@ async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  if(folderCreating){if(!quiet)msg('正在确认文件夹，请稍后同步需求');return}
  if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
  if(mode!=='cloud'||(!record.doc&&!getImageRequirement(record).url)||record.sourceType==='folder')return;
+ if(quiet&&record.sourceSummary?.analysis?.imageBasis==='shared-template'&&lastAnalysisJob?.batchId!==record.id)return;
  if(hasPlanEdits()){if(!quiet)msg('请先完成数量编辑，保存后再同步');return}
  syncingAnalysis=true;
  const owner=session?.user.id,documentUrl=record.doc,imageSource=JSON.stringify(getImageRequirement(record));

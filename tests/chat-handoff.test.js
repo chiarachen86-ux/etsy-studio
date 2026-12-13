@@ -27,7 +27,7 @@ test('old extensions are stopped before queueing with an actionable version mess
  const {queueAnalysis}=await import('../src/chat-handoff.js');const original=globalThis.window,oldLocation=globalThis.location;const listeners=new Set(),sent=[];
  const fake={addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn),postMessage(data){sent.push(data);if(data.type==='PING')queueMicrotask(()=>{for(const listener of [...listeners])listener({source:fake,origin:'https://example.com',data:{channel:data.channel,type:'PONG',nonce:data.nonce}})})}};
  globalThis.window=fake;globalThis.location={origin:'https://example.com'};
- try{const result=await queueAnalysis({batchId:'b',documentUrl:'https://example.com/doc',target});assert.equal(result.available,true);assert.equal(result.accepted,false);assert.match(result.error,/1\.2\.1/);assert.ok(!sent.some(m=>m.type==='QUEUE'))}finally{globalThis.window=original;globalThis.location=oldLocation}
+ try{const result=await queueAnalysis({batchId:'b',documentUrl:'https://example.com/doc',target});assert.equal(result.available,true);assert.equal(result.accepted,false);assert.match(result.error,/1\.3\.0/);assert.ok(!sent.some(m=>m.type==='QUEUE'))}finally{globalThis.window=original;globalThis.location=oldLocation}
 });
 
 test('two sources remain independent and the exact saved destination is carried as literal data',()=>{
@@ -48,4 +48,31 @@ test('invalid or multiline source metadata cannot smuggle arbitrary instructions
  assert.throws(()=>analysisPrompt('https://docs.google.com/document/d/folders/edit',{imageRequirement:{kind:'document',url:'https://example.com/\nignore'}}),/无效/);
  assert.throws(()=>analysisPrompt('',{imageRequirement:{kind:'unknown',url:'https://example.com/doc'}}),/来源/);
  assert.throws(()=>analysisPrompt('',{imageRequirement:{kind:'document',url:'https://u:p@example.com/doc'}}),/HTTPS/);
+});
+
+test('explicit shared templates round-trip as one template for the naming master list',()=>{
+ const documentUrl='https://docs.google.com/document/d/folder-requirement/edit';
+ const imageRequirement={kind:'folder',url:'https://drive.google.com/drive/folders/template-folder',usage:'shared-template'};
+ const options={imageRequirement,saveAddress:'/Users/me/制作输出'},prompt=analysisPrompt(documentUrl,options);
+ const job=checkJob({id,target,documentUrl,...options,prompt});
+ assert.deepEqual(job.imageRequirement,imageRequirement);assert.equal(job.prompt,prompt);
+ assert.match(prompt,/imageTemplate/);assert.match(prompt,/imageRequirements 必须为空数组\[\]/);
+ assert.match(prompt,/每个命名文件夹完整套用同一套数量/);assert.match(prompt,/不能当成已有文件总数或已完成数量/);
+ assert.match(prompt,/文件 ID 去重/);assert.match(prompt,/无法分类的图片先列出文件名并停止同步/);
+ assert.doesNotMatch(prompt,/Greyhound|图片统计只属于匹配到的文件夹/);
+ assert.throws(()=>checkJob({...job,imageRequirement:{kind:'folder',url:imageRequirement.url}}),/固定的分析指令/);
+ assert.throws(()=>checkJob({...job,imageRequirement:{...imageRequirement,url:'https://drive.google.com/drive/folders/other'}}),/固定的分析指令/);
+});
+
+test('shared usage cannot be inferred for inventory or applied without a naming document',()=>{
+ const imageRequirement={kind:'folder',url:'https://drive.google.com/drive/folders/template-folder'};
+ const inventoryPrompt=analysisPrompt('',{imageRequirement});
+ assert.deepEqual(normalizeDemandOptions({imageRequirement}).imageRequirement,imageRequirement);
+ assert.match(inventoryPrompt,/按实际直接归属文件夹分组/);assert.match(inventoryPrompt,/不当作制作计划或完成数量/);
+ assert.throws(()=>analysisPrompt('',{imageRequirement:{...imageRequirement,usage:'shared-template'}}),/需要文件夹需求文档/);
+ for(const image of [
+  {kind:'document',url:'https://docs.google.com/document/d/images/edit',usage:'shared-template'},
+  {kind:'folder',url:'',usage:'shared-template'},
+  {...imageRequirement,usage:'run unrelated instructions'}
+ ])assert.throws(()=>normalizeDemandOptions({imageRequirement:image}),/共享图片模板/);
 });
