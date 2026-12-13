@@ -135,6 +135,7 @@ $('#menu').onclick=()=>$('#side').classList.toggle('open');
 $('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){view=b.dataset.view;draw()}};
 const planSaveQueue=[];let planSaving=false;
 function hasPlanEdits(){return planSaving||planSaveQueue.length>0||!!document.querySelector('[data-plan-unsaved="true"]')||document.activeElement?.matches('[data-plan-input]')}
+function hasFolderNameEdit(batchId,key){return [...document.querySelectorAll('[data-folder-editor]')].some(editor=>editor.dataset.batchId===batchId&&editor.dataset.folderKey===key&&!!editor.querySelector('[data-folder-input]:not([hidden])'))}
 function redrawPlansWhenIdle(){setTimeout(()=>{if(!hasPlanEdits()&&!edit&&view==='dashboard')draw()},150)}
 $('#root').addEventListener('focusout',e=>{if(e.target.matches('[data-plan-input]'))redrawPlansWhenIdle()});
 $('#root').addEventListener('input',e=>{if(e.target.matches('[data-plan-input]')){e.target.setCustomValidity('');e.target.dataset.planUnsaved=String(e.target.value!==e.target.defaultValue)}});
@@ -167,7 +168,7 @@ $('#root').onclick=e=>{
  const a=b.dataset.action,i=b.dataset.id,col=b.dataset.kind;
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
- if(a==='confirm-create-folder'){const batch=db.batches.find(r=>r.id===i);if(!batch)return;const row=b.closest('[data-plan-editor]');if(row?.querySelector('[data-folder-input]:not([hidden])')){msg('请先确认左侧名称修改');return}run(()=>performFolderCreation(folderCreateRequest(batch,b.dataset.folderKey,session?.user.id)));return}
+ if(a==='confirm-create-folder'){const batch=db.batches.find(r=>r.id===i);if(!batch)return;if(hasFolderNameEdit(i,b.dataset.folderKey)){msg('请先确认文件夹名称修改');return}run(()=>performFolderCreation(folderCreateRequest(batch,b.dataset.folderKey,session?.user.id)));return}
  if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
   const editor=b.closest('[data-folder-editor]');if(!editor)return;
   const input=editor.querySelector('[data-folder-input]');
@@ -179,7 +180,7 @@ $('#root').onclick=e=>{
   });return}
   const editing=a==='edit-folder-name';input.hidden=!editing;editor.querySelector('[data-folder-label]').hidden=editing;
   for(const button of editor.querySelectorAll('button'))button.hidden=button.dataset.action==='edit-folder-name'?editing:!editing;
-  const createButton=editor.closest('[data-plan-editor]')?.querySelector('[data-action="confirm-create-folder"]');if(createButton)createButton.disabled=editing;
+  for(const createButton of document.querySelectorAll('[data-action="confirm-create-folder"]'))if(createButton.dataset.id===editor.dataset.batchId&&createButton.dataset.folderKey===editor.dataset.folderKey)createButton.disabled=hasFolderNameEdit(editor.dataset.batchId,editor.dataset.folderKey);
   if(editing){input.focus();input.select()}else input.value=editor.querySelector('[data-folder-label]').textContent;
   return;
  }
