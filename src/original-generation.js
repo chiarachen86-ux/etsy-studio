@@ -11,7 +11,7 @@ const scopes=new Set(['pilot','all','remaining','selected']);
 // conversation ID in the publicly served workbench source.
 export function originalGenerationTarget(batch={}){
  const value=batch.originalGenerationTarget??batch.sourceSummary?.originalGenerationTarget??'';
- if(typeof value!=='string'||!value.trim())throw Error('请先填写原图制作 GPT 对话链接');
+ if(typeof value!=='string'||!value.trim())throw Error('尚未配置固定原图制作对话，请重新打开配置入口');
  try{return canonicalTarget(value.trim())}catch{throw Error('原图制作 GPT 对话链接须为 chatgpt.com 中已有对话的完整链接')}
 }
 

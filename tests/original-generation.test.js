@@ -22,7 +22,7 @@ test('generation uses privately saved target and verified destination records, w
  assert.equal(request.target,'https://chatgpt.com/g/g-p-'+ 'a'.repeat(32)+'/c/11111111-2222-3333-4444-555555555555');
  assert.equal(request.originalRequirement,'保留原有文案和构图\n只替换宠物图案。');
  assert.deepEqual(assertOriginalGenerationRequest(request,b),request);
- delete b.sourceSummary.originalGenerationTarget;assert.throws(()=>originalGenerationTarget(b),/先填写/);
+ delete b.sourceSummary.originalGenerationTarget;assert.throws(()=>originalGenerationTarget(b),/尚未配置/);
  b.originalGenerationTarget='https://example.com/c/11111111-2222-3333-4444-555555555555';assert.throws(()=>originalGenerationTarget(b),/已有对话/);
 });
 
