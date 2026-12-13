@@ -67,16 +67,15 @@ function quantity(value,label){
 function sum(values){
  const total=values.reduce((a,b)=>a+b,0);return quantity(total,'数量总计');
 }
-function note(value,label){
- if(value===undefined)return '';
- if(typeof value!=='string'||value.length>10000)throw Error(label+'格式无效');
- return value.trim();
+function notes(value,label='分析说明'){
+ if(value===undefined||value===null)return [];
+ const entries=typeof value==='string'?[value]:value;
+ if(!Array.isArray(entries)||entries.length>100||entries.some(v=>typeof v!=='string'||v.length>10000))throw Error(label+'格式无效');
+ const result=entries.map(v=>v.trim()).filter(Boolean);
+ if(result.join('\n').length>10000)throw Error(label+'过长');
+ return result;
 }
-function notes(value){
- if(value===undefined)return [];
- if(!Array.isArray(value)||value.length>100||value.some(v=>typeof v!=='string'||v.length>10000))throw Error('分析说明格式无效');
- return value.map(v=>v.trim()).filter(Boolean);
-}
+function note(value,label){return notes(value,label).join('\n')}
 function folderList(value,label,{images=false,basis='none'}={}){
  if(!Array.isArray(value)||value.length>200)throw Error(label+'清单不完整或超出范围');
  const names=new Set(),ids=new Set();
