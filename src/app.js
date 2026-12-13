@@ -392,7 +392,7 @@ async function prepareFolderDeletion(batchId,key,{request:saved}={}){
  if(mode!=='cloud'||!session)throw Error('请先登录正式工作台后同步删除 Drive 文件夹');
  if(folderCreating||folderDeleting||syncingAnalysis||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running))throw Error('请先等待当前操作完成');
  await loadCloud();const batch=db.batches.find(b=>b.id===batchId),request=saved||folderDeletionRequest(batch,key,session.user.id);currentDeletion(request);
- const pendingJobs=deletionGenerationJobs(batch,request);assertNoPendingDeletionGeneration(batch,request);
+ assertNoPendingDeletionGeneration(batch,request);
  const recovery=deletionRecovery(request)||batch.sourceSummary?.folderDeletionPending?.[key];
  if(recovery&&(recovery.request.destination.key!==request.destination.key||recovery.request.driveName!==request.driveName||request.folderId&&recovery.resolved?.id!==request.folderId))throw Error('上次删除记录与当前目录不一致，请先核对保存地址和目录编号');
  let resolved=recovery?.resolved;
@@ -400,13 +400,14 @@ async function prepareFolderDeletion(batchId,key,{request:saved}={}){
   if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){clearDriveAccess();showFolderDeleteDialog(request,resolved,{auth:'file',message:error.message});return}
   if(error.code==='TARGET_ACCESS_REQUIRED'){showFolderDeleteDialog(request,resolved,{auth:'full',message:error.message});return}throw error;
  }
- showFolderDeleteDialog(request,resolved,{auth:driveAccess?.owner===session.user.id?'':'file',activeGeneration:pendingJobs.some(job=>job.state==='sent')});
+ if(driveAccess?.owner!==session.user.id){showFolderDeleteDialog(request,resolved,{auth:'file'});return}
+ await performFolderDeletion(request,resolved);
 }
-function showFolderDeleteDialog(request,resolved,{auth='',message='',activeGeneration=false}={}){
+function showFolderDeleteDialog(request,resolved,{auth='file',message=''}={}){
  $('#folderDeleteDialog')?.remove();const modal=document.createElement('div');modal.id='folderDeleteDialog';modal.className='modal open';
- const targetId=resolved?.id||request.folderId,url=/^[A-Za-z0-9_-]+$/.test(targetId||'')?'https://drive.google.com/drive/folders/'+targetId:'',state=folderDeletionStates[request.batchId]||{};
- modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="folderDeleteTitle"><h2 id="folderDeleteTitle">删除文件夹</h2><p>工作台名称：<strong>'+esc(request.name)+'</strong></p>'+(request.driveName!==request.name?'<p>Drive 名称：<strong>'+esc(request.driveName)+'</strong></p>':'')+(url?'<p><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">打开要删除的 Drive 文件夹 ↗</a></p>':'')+'<p>确认后，将此文件夹及其中所有内容移入 Google Drive 回收站，并移除工作台中对应的原图和图片需求。可从 Drive 回收站恢复文件。</p>'+(resolved?.missing?'<p class="notice">已核对保存地址下没有同名文件夹，本次只移除工作台中的对应需求。</p>':'')+(activeGeneration?'<p class="notice">该品种有已发送的 GPT 制作任务。删除不会撤回制作指令，请先停止仍在运行的该品种任务。</p>':'')+(auth==='full'?'<p class="notice">当前权限无法处理此目录。继续授权时，Google 会请求访问和管理全部 Drive 文件；本工作台仅对这里确认的文件夹执行移入回收站。</p>':auth?'<p class="muted">需要 Google Drive 文件操作授权。授权返回后会重新核对目录，再由你确认删除。</p>':'')+'<p class="muted" id="folderDeleteMessage" role="status">'+esc(message||state.message||'')+'</p><div class="dialog-foot"><button class="btn" id="cancelFolderDelete">取消</button><button class="btn danger" id="confirmFolderDelete">'+(auth==='full'?'授权完整 Drive 访问':auth?'授权 Google Drive':resolved?.trashed?'同步移除工作台需求':'确认移入回收站')+'</button></div></div>';
- document.body.append(modal);$('#cancelFolderDelete').onclick=()=>{if(folderDeleting)return;sessionStorage.removeItem(FOLDER_DELETE_DRAFT);modal.remove()};$('#confirmFolderDelete').onclick=()=>run(()=>auth?authorizeFolderDeletion(request,auth):performFolderDeletion(request,resolved,{acknowledgedGeneration:activeGeneration}));
+ const targetId=resolved?.id||request.folderId,url=/^[A-Za-z0-9_-]+$/.test(targetId||'')?'https://drive.google.com/drive/folders/'+targetId:'';
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="folderDeleteTitle"><h2 id="folderDeleteTitle">授权 Google Drive</h2><p>文件夹：<strong>'+esc(request.name)+'</strong></p>'+(request.driveName!==request.name?'<p>Drive 名称：<strong>'+esc(request.driveName)+'</strong></p>':'')+(url?'<p><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">打开 Drive 文件夹 ↗</a></p>':'')+(auth==='full'?'<p class="notice">当前权限无法处理此目录。继续时 Google 会请求访问和管理全部 Drive 文件；工作台仅将上述文件夹及内容移入回收站。</p>':'<p>需要 Google Drive 文件操作权限。</p>')+'<p>授权返回后会继续删除，并移除工作台中对应的原图和图片需求。</p><p class="muted" id="folderDeleteMessage" role="status">'+esc(message||'')+'</p><div class="dialog-foot"><button class="btn" id="cancelFolderDelete">取消</button><button class="btn danger" id="confirmFolderDelete">'+(auth==='full'?'授权完整 Drive 访问':'授权 Google Drive')+'</button></div></div>';
+ document.body.append(modal);$('#cancelFolderDelete').onclick=()=>{if(folderDeleting)return;sessionStorage.removeItem(FOLDER_DELETE_DRAFT);modal.remove()};$('#confirmFolderDelete').onclick=()=>run(()=>authorizeFolderDeletion(request,auth));
 }
 async function authorizeFolderDeletion(request,scope){
  currentDeletion(request);const attempt=crypto.randomUUID(),redirect=new URL(siteUrl);redirect.searchParams.set('folder_delete',attempt);
@@ -417,22 +418,23 @@ function resumeFolderDeletion(){
  if(folderDeleteResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
  let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_DELETE_DRAFT)||'null')}catch{}
  const state=driveOAuthResumeState({pending,owner:session.user.id,callback:folderDeleteOAuthReturn,access:refreshDriveAccess(),kind:'delete'});
- if(state==='waiting'){waitForDriveCredential('delete',resumeFolderDeletion,()=>{try{currentDeletion(pending);showFolderDeleteDialog(pending,deletionRecovery(pending)?.resolved,{auth:pending.scope,message:'Google 登录已返回，但 Drive 凭证尚未就绪。可在此窗口重新授权，返回后再确认删除。'})}catch(error){msg(error.message)}});return}
+ if(state==='waiting'){waitForDriveCredential('delete',resumeFolderDeletion,()=>{try{currentDeletion(pending);showFolderDeleteDialog(pending,deletionRecovery(pending)?.resolved,{auth:pending.scope,message:'Google 登录已返回，但 Drive 凭证尚未就绪。请重新授权，返回后会继续删除。'})}catch(error){msg(error.message)}});return}
  if(busy){setTimeout(resumeFolderDeletion,200);return}
  clearDriveResumeWait('delete');folderDeleteResumeStarted=true;if(!pending||pending.attempt===folderDeleteOAuthReturn)sessionStorage.removeItem(FOLDER_DELETE_DRAFT);clearOAuthQuery('folder_delete',folderDeleteOAuthReturn);
  if(state==='invalid'){if(pending?.attempt===folderDeleteOAuthReturn)msg('删除授权请求已失效，请重新确认');return}
+ $('#folderDeleteDialog')?.remove();
  run(()=>prepareFolderDeletion(pending.batchId,pending.key,{request:pending}));
 }
-async function performFolderDeletion(request,resolved,{acknowledgedGeneration=false}={}){
+async function performFolderDeletion(request,resolved){
  if(folderDeleting)throw Error('正在同步删除，请稍候');
- if(folderCreating||syncingAnalysis||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running)||hasPlanEdits()||hasFolderNameEdit(request.batchId))throw Error('请先等待同步、统计和编辑完成，再确认删除');
- if(!resolved){showFolderDeleteDialog(request,resolved,{auth:'file'});return}
+ if(folderCreating||syncingAnalysis||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running)||hasPlanEdits()||hasFolderNameEdit(request.batchId))throw Error('请先等待同步、统计和编辑完成，再删除');
+ if(!resolved||refreshDriveAccess()?.owner!==session?.user.id){showFolderDeleteDialog(request,resolved,{auth:'file'});return}
+ $('#folderDeleteDialog')?.remove();
  currentDeletion(request);assertDeleteTarget(request,resolved);folderDeleting=true;const state=folderDeletionStates[request.batchId]={running:true,key:request.key,message:'正在核对并同步删除文件夹…'};draw();
  for(const node of document.querySelectorAll('#folderDeleteDialog button'))node.disabled=true;
  try{
   await loadCloud();const batch=currentDeletion(request);assertDeleteTarget(request,resolved);assertNoPendingDeletionGeneration(batch,request);
-  if(resolved.missing){const actual=await resolveDriveFolderDeletion({parentUrl:request.destination.url,expectedName:request.driveName,token:driveAccess?.token});currentDeletion(request);assertDeleteTarget(request,actual);if(!actual.missing){state.message='保存地址中出现了同名文件夹，请核对这个具体目录后重新确认';showFolderDeleteDialog(request,actual,{message:state.message,activeGeneration:deletionGenerationJobs(batch,request).some(job=>job.state==='sent')});return}resolved=actual;}
-  if(!acknowledgedGeneration&&deletionGenerationJobs(batch,request).some(job=>job.state==='sent')){state.message='该品种新增了已发送的制作任务，请先核对后重新确认';showFolderDeleteDialog(request,resolved,{message:state.message,activeGeneration:true});return}
+  if(resolved.missing){const actual=await resolveDriveFolderDeletion({parentUrl:request.destination.url,expectedName:request.driveName,token:driveAccess?.token});currentDeletion(request);assertDeleteTarget(request,actual);if(!actual.missing)throw Error('保存地址中出现了新的同名文件夹，删除已停止，请重新点击删除以核对目录');resolved=actual;}
   const recovery={request,resolved,preparedAt:new Date().toISOString()};deletionRecovery(request,recovery);
   await apply([{table:'batches',action:'update',row:{id:batch.id,source_summary:{...batch.sourceSummary,folderDeletionPending:{...batch.sourceSummary?.folderDeletionPending,[request.key]:recovery}},updated_at:new Date().toISOString()}}]);
   assertNoPendingDeletionGeneration(currentDeletion(request),request);
