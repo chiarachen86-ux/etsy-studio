@@ -17,6 +17,8 @@ import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
 import {APP_VERSION,RELEASE_ID} from './release.js';
 import {checkedRelease,appUpdateUrl} from './app-update.js';
+import {createDriveAuthStorage} from './drive-auth-storage.js';
+import {driveOAuthResumeState} from './drive-oauth-resume.js';
 import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kindFor,recycleOps,purgeOps,backup,importOps} from './data.js';
 
 const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=[...summaryTypes,'其他'];
@@ -36,7 +38,9 @@ const analysisSyncStates={};
 const originalGenerationStates={},originalJobs=new Map();
 const folderDeletionStates={};let folderDeleting=false,folderDeleteResumeStarted=false;
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
-const storage={getItem:key=>sessionStorage.getItem(key),removeItem:key=>sessionStorage.removeItem(key),setItem(key,value){try{const d=JSON.parse(value);delete d.provider_token;delete d.provider_refresh_token;sessionStorage.setItem(key,JSON.stringify(d))}catch{sessionStorage.setItem(key,value)}}};
+const driveAuth=createDriveAuthStorage(sessionStorage),storage=driveAuth.storage;
+function clearDriveAccess(){driveAccess=null;driveAuth.clear()}
+function refreshDriveAccess(owner=session?.user.id){const access=driveAuth.getAccess(owner);driveAccess=access?{...(driveAccess?.owner===owner&&driveAccess.token===access.token?driveAccess:{}),...access}:null;return driveAccess}
 const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'pkce',persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
 function saveDemo(){localStorage.setItem(KEY,JSON.stringify(db))}
 function loadDemo(){try{const d=JSON.parse(localStorage.getItem(KEY));return d&&['batches','products','tasks','qa','trash'].every(k=>Array.isArray(d[k]))?{...emptyDb(),...d}:structuredClone({...sample,images:[]})}catch{return structuredClone({...sample,images:[]})}}
@@ -83,7 +87,7 @@ async function loadCloud(){
  finally{reading--;chrome();scheduleCompletionRefresh()}
 }
 async function refreshInBackground(){if(mode!=='cloud'||busy||reading||edit||hasPlanEdits())return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
-async function run(fn){if(busy)return;busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
+async function run(fn){if(busy)return;refreshDriveAccess();busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
 async function apply(operations){
  if(mode!=='cloud'||!session||cloudError)throw Error('请先登录并刷新云端数据');
  if(!folderCreating)for(const op of operations)if(op.table==='batches')delete folderCreationStates[op.row?.id||op.id];
@@ -157,7 +161,7 @@ $('#authButton').onclick=()=>run(async()=>{
  if(!session)return login();
  if(!confirm('退出当前账号？云端记录会保留。'))return;
  const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;
- ++epoch;session=null;driveAccess=null;sessionStorage.removeItem(SOURCE_DRAFT);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);sessionStorage.removeItem(COMPLETION_DRAFT);sessionStorage.removeItem(FOLDER_DELETE_DRAFT);localFolderParents.clear();raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
+ ++epoch;session=null;clearDriveAccess();sessionStorage.removeItem(SOURCE_DRAFT);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);sessionStorage.removeItem(COMPLETION_DRAFT);sessionStorage.removeItem(FOLDER_DELETE_DRAFT);localFolderParents.clear();raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
 });
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
@@ -255,10 +259,10 @@ $('#root').addEventListener('change',e=>{if(e.target.id!=='restore'||busy)return
  else {if(parsed.version===2)throw Error('云端备份请登录后恢复');const d=parsed.data||parsed;importOps(parsed);if(!confirm('用备份覆盖当前浏览器的演示数据？'))return;db={...emptyDb(),...d};saveDemo();draw();msg('备份已恢复到本地演示')}
 })});
 function download(name,text,type){const a=document.createElement('a'),u=URL.createObjectURL(new Blob([text],{type}));a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}
-let authTicket=0;
+let authTicket=0,authInitialized=false,authEventVersion=0;
 async function setSession(next){
- if(next?.provider_token){let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{}driveAccess={token:next.provider_token,owner:next.user.id,createScope:matchingFolderAuthorization(pending,next.user.id,folderOAuthReturn)?pending.scope:undefined};}
- if(driveAccess&&driveAccess.owner!==next?.user.id)driveAccess=null;
+ const owner=next?.user.id;if(owner&&session?.user.id&&owner!==session.user.id&&!driveAuth.getAccess(owner))clearDriveAccess();refreshDriveAccess(owner);
+ if(driveAccess)for(const [key,callback] of [[FOLDER_CREATE_DRAFT,folderOAuthReturn],[FOLDER_DELETE_DRAFT,folderDeleteOAuthReturn]]){let pending;try{pending=JSON.parse(sessionStorage.getItem(key)||'null')}catch{}if(matchingFolderAuthorization(pending,owner,callback))driveAccess.createScope=pending.scope;}
  if(next?.user.id===session?.user.id&&mode==='cloud'){session=next;chrome();resumeAuthorizedWork();return}
  for(const key of Object.keys(folderCreationStates))delete folderCreationStates[key];for(const key of Object.keys(completionStates))delete completionStates[key];for(const key of Object.keys(originalGenerationStates))delete originalGenerationStates[key];for(const key of Object.keys(folderDeletionStates))delete folderDeletionStates[key];originalJobs.clear();completionAttempts.clear();localFolderParents.clear();$('#folderAuthorization')?.remove();$('#folderDeleteDialog')?.remove();
  const ticket=++authTicket;++epoch;session=next;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open');
@@ -266,11 +270,12 @@ async function setSession(next){
  mode='cloud';cloudError=true;$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
  try{await loadCloud();if(ticket!==authTicket)return;const {error}=await client.from('profiles').upsert({user_id:next.user.id,display_name:next.user.user_metadata.full_name||'',avatar_url:next.user.user_metadata.avatar_url||'',updated_at:new Date().toISOString()},{onConflict:'user_id'});if(error)msg('已登录，但个人资料保存失败：'+error.message);resumeAuthorizedWork()}catch(e){if(ticket===authTicket){cloudError=true;draw();msg('云端连接失败：'+e.message)}}
 }
-client.auth.onAuthStateChange((event,next)=>{setTimeout(()=>setSession(next),0)});
+client.auth.onAuthStateChange((event,next)=>{const version=++authEventVersion;if(event==='SIGNED_OUT')clearDriveAccess();else driveAuth.capture(next);setTimeout(()=>{if(version===authEventVersion)setSession(next)},0)});
 window.addEventListener('focus',refreshInBackground);
 setInterval(()=>{if(document.visibilityState==='visible')refreshInBackground()},30000);
 landing();
-client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landing('登录状态检查失败，请重试。');msg(error.message)}else setSession(data.session)}).catch(()=>{mode='signedout';landing('连接失败，请检查网络后重试。')});
+const initialAuthVersion=authEventVersion;
+client.auth.getSession().then(({data,error})=>{authInitialized=true;if(authEventVersion!==initialAuthVersion){resumeAuthorizedWork();return}if(error){mode='signedout';landing('登录状态检查失败，请重试。');msg(error.message)}else setSession(data.session)}).catch(()=>{authInitialized=true;if(authEventVersion!==initialAuthVersion){resumeAuthorizedWork();return}mode='signedout';landing('连接失败，请检查网络后重试。')});
 
 function currentFolderRequest(request){const batch=db.batches.find(b=>b.id===request.batchId);assertFolderCreateRequest(request,batch,session?.user.id);return batch}
 function currentFolderJob(request){if(request.kind!=='batch')return currentFolderRequest(request);const batch=db.batches.find(b=>b.id===request.batchId);assertFolderBatchRequest(request,batch,session?.user.id);return batch}
@@ -285,25 +290,38 @@ async function saveFolderCreation(request,record){
  const batch=currentFolderRequest(request),summary={...batch.sourceSummary,folderCreations:{...batch.sourceSummary?.folderCreations,[request.key]:{...record,name:request.name,destinationKey:request.destination.key,address:request.address,confirmedAt:new Date().toISOString()}}};
  await apply([{table:'batches',action:'update',row:{id:batch.id,source_summary:summary,updated_at:new Date().toISOString()}}]);
 }
-function showFolderAuthorization(request,{full=false}={}){
- currentFolderJob(request);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);$('#folderAuthorization')?.remove();
+function showFolderAuthorization(request,{full=false,preservePending=false}={}){
+ currentFolderJob(request);if(!preservePending)sessionStorage.removeItem(FOLDER_CREATE_DRAFT);$('#folderAuthorization')?.remove();
  const modal=document.createElement('div');modal.id='folderAuthorization';modal.className='modal open';
  const names=request.kind==='batch'?'<p>本批次 '+request.requests.length+' 个文件夹：</p><ul>'+request.requests.map(item=>'<li>'+esc(item.name)+'</li>').join('')+'</ul>':'<p>文件夹名称：<strong>'+esc(request.name)+'</strong></p>';
  modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true"><h2>授权创建文件夹</h2>'+names+'<p>保存地址：<a target="_blank" rel="noopener noreferrer" href="'+esc(request.destination.url)+'">打开目标文件夹</a></p><p class="muted">'+(full?'当前权限无法访问这个保存地址。继续时 Google 将请求访问和管理全部 Drive 文件的权限；本工作台仅在本次确认的目录下创建或复用同名文件夹。':'需要 Google Drive 创建文件夹权限。授权返回后，会核对完整名称列表和保存地址并继续本次创建。')+'</p><div class="dialog-foot"><button class="btn" id="cancelFolderAuthorization">取消</button><button class="btn primary" id="continueFolderAuthorization">'+(full?'授权完整 Drive 访问并继续':'授权 Google Drive 并继续')+'</button></div></div>';
  document.body.append(modal);$('#cancelFolderAuthorization').onclick=()=>{sessionStorage.removeItem(FOLDER_CREATE_DRAFT);const state=folderCreationStates[request.batchId];if(state)state.message='已取消授权；已完成 '+state.completed+'/'+state.total+' 个文件夹';modal.remove();draw()};$('#continueFolderAuthorization').onclick=()=>run(async()=>{
   currentFolderJob(request);const attempt=crypto.randomUUID(),redirect=new URL(siteUrl);redirect.searchParams.set('folder_create',attempt);sessionStorage.setItem(FOLDER_CREATE_DRAFT,JSON.stringify({...request,scope:full?'full':'file',attempt,oauthAt:Date.now()}));
   const scope=full?'https://www.googleapis.com/auth/drive':driveCreateScope;
-  try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+scope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);throw error}
+  try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+scope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email,prompt:'consent'}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);throw error}
  });
 }
-function resumeAuthorizedWork(){if(folderDeleteOAuthReturn){resumeFolderDeletion();return}if(completionOAuthReturn){resumeCompletionScan();return}if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft()}
+const driveResumeWaits=new Map();let authorizedWorkRetry;
+function clearDriveResumeWait(kind){const state=driveResumeWaits.get(kind);if(state?.timer)clearTimeout(state.timer);driveResumeWaits.delete(kind)}
+function waitForDriveCredential(kind,resume,fallback){
+ const state=driveResumeWaits.get(kind)||{attempts:0,timer:null,shown:false};driveResumeWaits.set(kind,state);if(state.timer||state.shown)return;
+ if(state.attempts<10){state.attempts++;state.timer=setTimeout(()=>{state.timer=null;resume()},250);return}
+ state.shown=true;fallback();
+}
+function clearOAuthQuery(name,expected){const url=new URL(location.href);if(url.searchParams.get(name)===expected){url.searchParams.delete(name);history.replaceState(null,'',url.href)}}
+function resumeAuthorizedWork(){
+ if(!authInitialized||mode!=='cloud'||cloudError)return;refreshDriveAccess();
+ if(reading||busy){if(!authorizedWorkRetry)authorizedWorkRetry=setTimeout(()=>{authorizedWorkRetry=null;resumeAuthorizedWork()},200);return}
+ if(folderDeleteOAuthReturn){resumeFolderDeletion();return}if(completionOAuthReturn){resumeCompletionScan();return}if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft();
+}
 function resumeFolderCreation(){
  if(folderResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
  let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}
- if(!pending)return;if(!matchingFolderAuthorization(pending,session.user.id,folderOAuthReturn)){if(pending.owner!==session.user.id||Date.now()-pending.at>3600000)sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}
- if(pending.owner!==session.user.id||Date.now()-pending.at>3600000){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);msg('建夹请求已失效，请重新点击确认');return}
- if(!driveAccess||driveAccess.owner!==session.user.id){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);msg('Google 授权尚未完成，请重新点击确认建文件夹');return}
- const start=()=>{if(folderResumeStarted||mode!=='cloud'||cloudError||pending.owner!==session?.user.id)return;if(!matchingFolderAuthorization(pending,session.user.id,folderOAuthReturn)){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);msg('建夹授权已失效，请重新点击确认');return}if(reading||busy||folderCreating){setTimeout(start,150);return}run(async()=>{folderResumeStarted=true;await performFolderCreation(pending)})};setTimeout(start,0);
+ const state=driveOAuthResumeState({pending,owner:session.user.id,callback:folderOAuthReturn,access:refreshDriveAccess(),kind:'folder'});
+ if(state==='invalid'){clearDriveResumeWait('folder');folderResumeStarted=true;if(!pending||pending.attempt===folderOAuthReturn)sessionStorage.removeItem(FOLDER_CREATE_DRAFT);clearOAuthQuery('folder_create',folderOAuthReturn);if(pending?.attempt===folderOAuthReturn)msg('建夹授权请求已失效，请重新确认');return}
+ if(state==='waiting'){waitForDriveCredential('folder',resumeFolderCreation,()=>{try{showFolderAuthorization(pending,{full:pending.scope==='full',preservePending:true})}catch(error){msg(error.message)}});return}
+ clearDriveResumeWait('folder');
+ const start=()=>{if(folderResumeStarted||mode!=='cloud'||cloudError||pending.owner!==session?.user.id)return;let active;try{active=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{return}if(active?.attempt!==pending.attempt||active?.owner!==pending.owner||active?.batchId!==pending.batchId||active?.signature!==pending.signature)return;if(!matchingFolderAuthorization(pending,session.user.id,folderOAuthReturn)){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);clearOAuthQuery('folder_create',folderOAuthReturn);msg('建夹授权已失效，请重新点击确认');return}if(reading||busy||folderCreating){setTimeout(start,150);return}run(async()=>{folderResumeStarted=true;clearOAuthQuery('folder_create',folderOAuthReturn);await performFolderCreation(pending)})};setTimeout(start,0);
 }
 async function selectLocalFolderParent(request){
  if(!window.showDirectoryPicker)throw Error('当前浏览器不支持选择本地保存目录，请在 Chrome 中使用或填写 Google Drive 文件夹链接');
@@ -347,7 +365,7 @@ async function performFolderCreation(request){
   }
   sessionStorage.removeItem(FOLDER_CREATE_DRAFT);$('#folderAuthorization')?.remove();state.message='全部 '+state.total+' 个文件夹已完成：新建 '+created+' 个，复用 '+reused+' 个';msg(state.message);
  }catch(error){
-  if(error.code==='AUTH_EXPIRED'||error.code==='AUTH_REQUIRED'||error.code==='TARGET_ACCESS_REQUIRED'&&driveAccess?.createScope!=='full'){showFolderAuthorization(request,{full:error.code==='TARGET_ACCESS_REQUIRED'||driveAccess?.createScope==='full'});state.message='已完成 '+state.completed+'/'+state.total+' 个文件夹，授权后继续；已完成的会复用';return}
+  if(error.code==='AUTH_EXPIRED'||error.code==='AUTH_REQUIRED'||error.code==='TARGET_ACCESS_REQUIRED'&&driveAccess?.createScope!=='full'){const full=error.code==='TARGET_ACCESS_REQUIRED'||driveAccess?.createScope==='full';if(error.code==='AUTH_EXPIRED'||error.code==='AUTH_REQUIRED')clearDriveAccess();showFolderAuthorization(request,{full});state.message='已完成 '+state.completed+'/'+state.total+' 个文件夹，授权后继续；已完成的会复用';return}
   state.message='已完成 '+state.completed+'/'+state.total+' 个文件夹；'+(current?current.name+'：':'')+(error.name==='AbortError'?'已取消目录选择':error.message||'请检查后重试');
   if(error.name==='AbortError'){msg(state.message);return}throw error;
  }finally{folderCreating=false;state.running=false;draw()}
@@ -379,7 +397,7 @@ async function prepareFolderDeletion(batchId,key,{request:saved}={}){
  if(recovery&&(recovery.request.destination.key!==request.destination.key||recovery.request.driveName!==request.driveName||request.folderId&&recovery.resolved?.id!==request.folderId))throw Error('上次删除记录与当前目录不一致，请先核对保存地址和目录编号');
  let resolved=recovery?.resolved;
  if(driveAccess?.owner===session.user.id)try{resolved=await resolveDriveFolderDeletion({parentUrl:request.destination.url,folderId:resolved?.id||request.folderId,expectedName:request.driveName,token:driveAccess.token});currentDeletion(request);assertDeleteTarget(request,resolved);if(!resolved.missing&&!resolved.trashed&&!resolved.canTrash)throw Error('当前 Google 账号无权将此文件夹移入回收站，请先在 Drive 中核对权限')}catch(error){
-  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){driveAccess=null;showFolderDeleteDialog(request,resolved,{auth:'file',message:error.message});return}
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){clearDriveAccess();showFolderDeleteDialog(request,resolved,{auth:'file',message:error.message});return}
   if(error.code==='TARGET_ACCESS_REQUIRED'){showFolderDeleteDialog(request,resolved,{auth:'full',message:error.message});return}throw error;
  }
  showFolderDeleteDialog(request,resolved,{auth:driveAccess?.owner===session.user.id?'':'file',activeGeneration:pendingJobs.some(job=>job.state==='sent')});
@@ -393,15 +411,16 @@ function showFolderDeleteDialog(request,resolved,{auth='',message='',activeGener
 async function authorizeFolderDeletion(request,scope){
  currentDeletion(request);const attempt=crypto.randomUUID(),redirect=new URL(siteUrl);redirect.searchParams.set('folder_delete',attempt);
  sessionStorage.setItem(FOLDER_DELETE_DRAFT,JSON.stringify({...request,scope,attempt,oauthAt:Date.now()}));
- try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+(scope==='full'?'https://www.googleapis.com/auth/drive':driveCreateScope),queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_DELETE_DRAFT);throw error}
+ try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+(scope==='full'?'https://www.googleapis.com/auth/drive':driveCreateScope),queryParams:{include_granted_scopes:'true',login_hint:session.user.email,prompt:'consent'}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_DELETE_DRAFT);throw error}
 }
 function resumeFolderDeletion(){
  if(folderDeleteResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
  let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_DELETE_DRAFT)||'null')}catch{}
+ const state=driveOAuthResumeState({pending,owner:session.user.id,callback:folderDeleteOAuthReturn,access:refreshDriveAccess(),kind:'delete'});
+ if(state==='waiting'){waitForDriveCredential('delete',resumeFolderDeletion,()=>{try{currentDeletion(pending);showFolderDeleteDialog(pending,deletionRecovery(pending)?.resolved,{auth:pending.scope,message:'Google 登录已返回，但 Drive 凭证尚未就绪。可在此窗口重新授权，返回后再确认删除。'})}catch(error){msg(error.message)}});return}
  if(busy){setTimeout(resumeFolderDeletion,200);return}
- folderDeleteResumeStarted=true;sessionStorage.removeItem(FOLDER_DELETE_DRAFT);const url=new URL(location.href);url.searchParams.delete('folder_delete');history.replaceState(null,'',url.href);
- if(!matchingFolderAuthorization(pending,session.user.id,folderDeleteOAuthReturn)){if(pending)msg('删除授权请求已失效，请重新点击文件夹旁的删除');return}
- if(!driveAccess||driveAccess.owner!==session.user.id){msg('Drive 授权尚未完成，请重新点击删除');return}
+ clearDriveResumeWait('delete');folderDeleteResumeStarted=true;if(!pending||pending.attempt===folderDeleteOAuthReturn)sessionStorage.removeItem(FOLDER_DELETE_DRAFT);clearOAuthQuery('folder_delete',folderDeleteOAuthReturn);
+ if(state==='invalid'){if(pending?.attempt===folderDeleteOAuthReturn)msg('删除授权请求已失效，请重新确认');return}
  run(()=>prepareFolderDeletion(pending.batchId,pending.key,{request:pending}));
 }
 async function performFolderDeletion(request,resolved,{acknowledgedGeneration=false}={}){
@@ -430,7 +449,7 @@ async function performFolderDeletion(request,resolved,{acknowledgedGeneration=fa
    await loadCloud();const current=currentDeletion(request),pending=current.sourceSummary?.folderDeletionPending?.[request.key];
    if(pending?.request?.signature===request.signature){const entries={...current.sourceSummary.folderDeletionPending};delete entries[request.key];await apply([{table:'batches',action:'update',row:{id:current.id,source_summary:{...current.sourceSummary,folderDeletionPending:entries},updated_at:new Date().toISOString()}}]);}deletionRecovery(request,null);
   }catch{state.message+='；工作台删除状态仍待核对，请重试'}
-  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){driveAccess=null;showFolderDeleteDialog(request,resolved,{auth:'file',message:state.message});return}
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){clearDriveAccess();showFolderDeleteDialog(request,resolved,{auth:'file',message:state.message});return}
   if(error.code==='TARGET_ACCESS_REQUIRED'){showFolderDeleteDialog(request,resolved,{auth:'full',message:state.message});return}
   const message=$('#folderDeleteMessage');if(message)message.textContent=state.message+'。重试会核对同一个目录编号，不会删除新的同名目录。';throw error;
  }finally{folderDeleting=false;state.running=false;for(const node of document.querySelectorAll('#folderDeleteDialog button'))node.disabled=false;if(request.owner===session?.user.id&&!edit&&!hasPlanEdits())draw()}
@@ -444,20 +463,19 @@ async function authorizeCompletionScan(request){
  sessionStorage.setItem(COMPLETION_DRAFT,JSON.stringify({batchId:request.batchId,signature:request.signature,owner:session.user.id,attempt,at:Date.now()}));
  msg('请授权读取 Google Drive 文件名，返回后会继续统计完成进度');
  try{
-  const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error;
+  const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email,prompt:'consent'}}});if(error)throw error;
  }catch(error){sessionStorage.removeItem(COMPLETION_DRAFT);throw error}
 }
 function resumeCompletionScan(){
  if(completionResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
- const consume=()=>{completionResumeStarted=true;sessionStorage.removeItem(COMPLETION_DRAFT);const url=new URL(location.href);url.searchParams.delete('completion_scan');history.replaceState(null,'',url.href)};
+ const consume=(pending)=>{clearDriveResumeWait('completion');completionResumeStarted=true;if(!pending||pending.attempt===completionOAuthReturn)sessionStorage.removeItem(COMPLETION_DRAFT);clearOAuthQuery('completion_scan',completionOAuthReturn)};
  let pending;try{pending=JSON.parse(sessionStorage.getItem(COMPLETION_DRAFT)||'null')}catch{consume();return}
- if(!pending){consume();return}
- const valid=pending.owner===session.user.id&&pending.attempt===completionOAuthReturn&&Number.isFinite(pending.at)&&Date.now()>=pending.at&&Date.now()-pending.at<=600000;
- if(!valid){consume();return}
+ const state=driveOAuthResumeState({pending,owner:session.user.id,callback:completionOAuthReturn,access:refreshDriveAccess(),kind:'completion'});
+ if(state==='invalid'){consume(pending);return}
+ if(state==='waiting'){waitForDriveCredential('completion',resumeCompletionScan,()=>msg('Google 登录已返回，但 Drive 凭证尚未就绪。请点击“刷新完成进度”重新授权；原数据已保留'));return}
  let request;try{request=completionRequest(db.batches.find(b=>b.id===pending.batchId));if(request.signature!==pending.signature)throw Error('文件夹名单或保存地址已变化，请重新点击“刷新完成进度”')}catch(error){consume();msg(error.message);return}
- if(!driveAccess||driveAccess.owner!==session.user.id){consume();msg('Drive 授权尚未完成，请重新点击“刷新完成进度”');return}
  if(busy){setTimeout(resumeCompletionScan,200);return}
- consume();run(()=>refreshCompletion(pending.batchId));
+ consume(pending);run(()=>refreshCompletion(pending.batchId));
 }
 async function refreshCompletion(batchId,{quiet=false}={}){
  if(folderDeleting){if(quiet)return;throw Error('正在同步删除文件夹，请稍后统计')}
@@ -486,13 +504,13 @@ async function refreshCompletion(batchId,{quiet=false}={}){
   stillCurrent();state.message='已按文件保存地址更新完成进度';if(!quiet)msg(state.message);
  }catch(error){
   if(request.destination.provider==='local'&&error.name==='NotAllowedError')localFolderParents.delete(JSON.stringify([owner||'demo',request.destination.key]));
-  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){driveAccess=null;state.message='Drive 读取授权已过期，请点击“刷新完成进度”重新授权；保留上次统计'}
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){clearDriveAccess();state.message='Drive 读取授权已过期，请点击“刷新完成进度”重新授权；保留上次统计'}
   else state.message=error.name==='AbortError'?'已取消读取，保留上次完成进度':'完成进度未更新：'+(error.message||'请稍后重试')+'；保留上次统计';
   if(!quiet&&error.name!=='AbortError')throw error;
  }finally{state.running=false;if(owner===session?.user.id&&mode!=='signedout'){if(!hasPlanEdits()&&!edit)draw();else redrawPlansWhenIdle()}}
 }
 function scheduleCompletionRefresh(){
- if(completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!driveAccess||driveAccess.owner!==session?.user.id)return;
+ if(completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderDeleteOAuthReturn&&!folderDeleteResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!driveAccess||driveAccess.owner!==session?.user.id)return;
  completionScheduled=true;setTimeout(()=>{
   completionScheduled=false;if(mode!=='cloud'||cloudError||busy||reading||edit||hasPlanEdits()||syncingAnalysis||view!=='dashboard'||document.visibilityState!=='visible')return;
   const batch=db.batches.find(b=>{if(hasFolderNameEdit(b.id)||completionStates[b.id]?.running||Date.now()-(completionAttempts.get(b.id)||0)<60000)return false;try{return completionRequest(b).destination.provider==='drive'}catch{return false}});
@@ -615,7 +633,7 @@ async function readBatchFolder(){
   if(!$('#field-productName').value.trim())$('#field-productName').value=result.folderName;
   $('#scanState').textContent=`完整读取 ${result.files.length} 张图片，忽略 ${result.ignored.length} 个非图片文件。`;
   renderFolderPreview();
- }catch(e){sourceScan=null;$('#scanState').textContent=e.message;if(e.code==='AUTH_REQUIRED'){$('#authorizeDrive').hidden=false;driveAccess=null}throw e}
+ }catch(e){sourceScan=null;$('#scanState').textContent=e.message;if(e.code==='AUTH_REQUIRED'){$('#authorizeDrive').hidden=false;clearDriveAccess()}throw e}
 }
 function renderFolderPreview(page=0){
  if(!sourceScan)return;const files=sourceScan.files,pages=Math.max(1,Math.ceil(files.length/40));page=Math.max(0,Math.min(page,pages-1));
