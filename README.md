@@ -52,4 +52,4 @@ GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和带
 
 需求分析技能已同步至 `chiarachen86-ux/skills` 默认分支，版本提交 `0ec2c723710dab641fe2f197e696989210db09ce`。技能路径：`skills/analyze-listing-requirements/SKILL.md`。文件夹命名继续读取远端最新 create-folders；未获建夹授权时仅预览。
 
-生产总览每个文件夹支持“修改数量 / 确认数量 / 取消”。手动计划保存在 source_summary.folderPlanOverrides，按 Drive ID 和原始名称匹配，后续对话同步保留手动数量。只接受非负整数，编辑期间暂停后台刷新。新增批次固定为需求文档，隐藏来源选择；已有图片文件夹批次保留原来源。
+生产总览每个文件夹支持逐个数字直接编辑，离开输入框自动保存。手动计划保存在 source_summary.folderPlanOverrides，按 Drive ID 和原始名称匹配，后续对话同步保留手动数量。只接受非负整数，编辑及待保存期间暂停后台刷新；仅手动修改的类型覆盖后续同步值。新增批次固定为需求文档，隐藏来源选择；已有图片文件夹批次保留原来源。

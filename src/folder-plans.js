@@ -16,3 +16,11 @@ export function saveFolderPlans(summary,key,values){
  const counts={};for(const type of summaryTypes){const v=values[type];if(v===undefined||String(v).trim()===''||!Number.isSafeInteger(Number(v))||Number(v)<0)throw Error('需求数量须为非负整数，请检查'+type);counts[type]=Number(v)}
  return {...summary,folderPlanOverrides:{...summary.folderPlanOverrides,[key]:counts,['name:'+String(folder.sourceName||folder.name)]:counts}};
 }
+
+export function saveFolderPlanCount(summary,key,type,value){
+ const folder=(summary.analysis?.groups?.length?summary.analysis.groups:summary.analysis?.folders||[]).find(f=>folderKey(f)===key);
+ if(!folder)throw Error('文件夹已变化，请刷新后重试');
+ if(!summaryTypes.includes(type)||String(value).trim()===''||!Number.isSafeInteger(Number(value))||Number(value)<0)throw Error('需求数量须为非负整数');
+ const counts={...override(summary,folder),[type]:Number(value)};
+ return {...summary,folderPlanOverrides:{...summary.folderPlanOverrides,[key]:counts,['name:'+String(folder.sourceName||folder.name)]:counts}};
+}

@@ -1,11 +1,20 @@
 (()=>{
- const turns=[...document.querySelectorAll('article[data-turn],article[data-testid^="conversation-turn-"]')];
- const messages=turns.length?turns:[...document.querySelectorAll('[data-message-author-role]')];
- const role=el=>el.getAttribute('data-turn')||el.getAttribute('data-message-author-role')||el.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role');
+ const all=selector=>globalThis.__etsyComposer?.all(selector)||[...document.querySelectorAll(selector)];
+ const marked=all('[data-turn="assistant"],[data-turn="user"],[data-message-author-role],[data-testid^="conversation-turn-"]');
+ const inferred=new WeakMap();
+ const explicitRole=el=>el.getAttribute('data-turn')||el.getAttribute('data-message-author-role')||el.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role');
+ // Some ChatGPT layouts expose semantic speaker headings instead of role data.
+ const markers=all('h1,h2,h3,h4,h5,h6,[role="heading"]').filter(el=>/^(你说|Yousaid|ChatGPT说|ChatGPTsaid)[：:]/i.test((el.innerText||el.textContent||el.getAttribute('aria-label')||'').replace(/\s/g,'')));
+ const semantic=markers.map(marker=>{
+  let turn=marker;while(turn.parentElement&&turn.parentElement!==document.body&&!markers.some(other=>other!==marker&&turn.parentElement.contains(other)))turn=turn.parentElement;
+  inferred.set(turn,/^(你说|Yousaid)/i.test((marker.innerText||marker.textContent||'').replace(/\s/g,''))?'user':'assistant');return turn;
+ });
+ const messages=marked.length?marked.filter(el=>!marked.some(parent=>parent!==el&&parent.contains?.(el))):semantic;
+ const role=el=>explicitRole(el)||inferred.get(el);
  const last=messages.at(-1);if(!last)return {error:'对话内容尚未加载，请打开指定对话后再同步'};if(role(last)!=='assistant')return {pending:true};
  const prior=messages.slice(0,-1).reverse().find(el=>role(el)==='user'&&/https:\/\/docs\.google\.com\/document\/d\//.test(el.innerText));
  if(!prior)return {error:'找不到最新回复对应的需求链接'};
- if([...document.querySelectorAll('button[data-testid="stop-button"],button[aria-label="停止流式传输"],button[aria-label="Stop streaming"]')].some(el=>el.getClientRects().length&&!el.hidden))return {pending:true};
+ if(all('button[data-testid="stop-button"],button[aria-label="停止流式传输"],button[aria-label="Stop streaming"]').some(el=>el.getClientRects().length&&!el.hidden))return {pending:true};
  const tables=[...last.querySelectorAll('table')].slice(0,30).map(table=>{
   const headings=[...last.querySelectorAll('h1,h2,h3,h4')].filter(h=>!!(h.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING));
   const rows=[...table.querySelectorAll('tr')].slice(0,150),links=[];
