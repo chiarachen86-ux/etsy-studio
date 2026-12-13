@@ -1,0 +1,18 @@
+import {folderKey} from './folder-names.js';
+import {summaryTypes} from './analysis-summary.js';
+function override(summary,folder){return summary.folderPlanOverrides?.[folderKey(folder)]||summary.folderPlanOverrides?.['name:'+String(folder.sourceName||folder.name||'')]}
+export function folderPlans(summary,folder){
+ const manual=override(summary,folder)||{};
+ return Object.fromEntries(summaryTypes.map(type=>[type,{planned:manual[type]??(summary.analysis?.mode==='document-plan'?folder.types?.[type]?.planned??0:0)}]));
+}
+export function planTotal(summary){
+ const analysis=summary?.analysis;if(!analysis)return null;
+ const groups=analysis.groups?.length?analysis.groups:analysis.folders||[];
+ return groups.reduce((sum,g)=>sum+summaryTypes.reduce((n,type)=>n+folderPlans(summary,g)[type].planned,0),0);
+}
+export function saveFolderPlans(summary,key,values){
+ const folder=(summary.analysis?.groups?.length?summary.analysis.groups:summary.analysis?.folders||[]).find(f=>folderKey(f)===key);
+ if(!folder)throw Error('文件夹已变化，请刷新后重试');
+ const counts={};for(const type of summaryTypes){const v=values[type];if(v===undefined||String(v).trim()===''||!Number.isSafeInteger(Number(v))||Number(v)<0)throw Error('需求数量须为非负整数，请检查'+type);counts[type]=Number(v)}
+ return {...summary,folderPlanOverrides:{...summary.folderPlanOverrides,[key]:counts,['name:'+String(folder.sourceName||folder.name)]:counts}};
+}

@@ -51,3 +51,5 @@ GitHub Actions 在 main 更新后测试、构建，并仅将 `index.html` 和带
 文件夹命名指令来源：chiarachen86-ux/skills 默认分支 main，提交 77486ca92477dc0eb644a99c6132682b75034248，skills/create-folders/SKILL.md（2026-12-13 读取）。使用原技能规则，未改写或替代其执行脚本。工作台交接要求目标 ChatGPT 调用该技能，并在执行时重新读取最新默认分支。扩展 1.1.2 在发送前协商指令版本，旧版会明确提示更新，不再返回模糊的固定指令拒绝。
 
 需求分析技能已同步至 `chiarachen86-ux/skills` 默认分支，版本提交 `0ec2c723710dab641fe2f197e696989210db09ce`。技能路径：`skills/analyze-listing-requirements/SKILL.md`。文件夹命名继续读取远端最新 create-folders；未获建夹授权时仅预览。
+
+生产总览每个文件夹支持“修改数量 / 确认数量 / 取消”。手动计划保存在 source_summary.folderPlanOverrides，按 Drive ID 和原始名称匹配，后续对话同步保留手动数量。只接受非负整数，编辑期间暂停后台刷新。新增批次固定为需求文档，隐藏来源选择；已有图片文件夹批次保留原来源。

@@ -1,3 +1,4 @@
+import {saveFolderPlans} from './folder-plans.js';
 import {renameFolder} from './folder-names.js';
 import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
@@ -60,7 +61,7 @@ async function loadCloud(){
  }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit)draw()}throw e}
  finally{reading--;chrome()}
 }
-async function refreshInBackground(){if(mode!=='cloud'||busy||reading||edit)return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
+async function refreshInBackground(){if(mode!=='cloud'||busy||reading||edit||document.querySelector('[data-plan-editing="true"]'))return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
 async function run(fn){if(busy)return;busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
 async function apply(operations){
  if(mode!=='cloud'||!session||cloudError)throw Error('请先登录并刷新云端数据');
@@ -131,6 +132,21 @@ $('#root').onclick=e=>{
  const a=b.dataset.action,i=b.dataset.id,col=b.dataset.kind;
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
+ if(['edit-folder-plan','cancel-folder-plan','confirm-folder-plan'].includes(a)){
+  const editor=b.closest('[data-plan-editor]');if(!editor)return;
+  if(a==='confirm-folder-plan'){const batch=db.batches.find(r=>r.id===editor.dataset.batchId);if(batch)run(async()=>{
+   if(syncingAnalysis)throw Error('正在同步需求，请稍后确认数量');
+   const values=Object.fromEntries([...editor.querySelectorAll('[data-plan-input]')].map(input=>[input.dataset.type,input.value]));
+   const summary=saveFolderPlans(batch.sourceSummary||{},editor.dataset.folderKey,values);
+   if(mode==='cloud')await apply([{table:'batches',action:'update',row:{id:batch.id,source_summary:summary,updated_at:new Date().toISOString()}}]);else{batch.sourceSummary=summary;saveDemo()}
+   draw();msg('需求数量已确认并保存');
+  });return}
+  const editing=a==='edit-folder-plan';editor.dataset.planEditing=String(editing);
+  editor.querySelectorAll('[data-plan-input]').forEach(input=>{input.hidden=!editing;if(!editing)input.value=input.defaultValue});
+  editor.querySelectorAll('[data-plan-label]').forEach(label=>label.hidden=editing);
+  editor.querySelectorAll('[data-action$="folder-plan"]').forEach(button=>button.hidden=button.dataset.action==='edit-folder-plan'?editing:!editing);
+  if(editing)editor.querySelector('[data-plan-input]')?.focus();return;
+ }
  if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
   const editor=b.closest('[data-folder-editor]');if(!editor)return;
   const input=editor.querySelector('[data-folder-input]');
@@ -287,6 +303,7 @@ let syncingAnalysis=false;
 async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
  if(mode!=='cloud'||!record.doc||record.sourceType==='folder')return;
+ if(document.querySelector('[data-plan-editing="true"]')){if(!quiet)msg('请先确认或取消正在修改的数量');return}
  syncingAnalysis=true;
  const owner=session?.user.id,documentUrl=record.doc;
  const status=text=>{analysisSyncStates[record.id]=text;for(const el of document.querySelectorAll('[data-sync-status]'))if(el.dataset.syncStatus===record.id)el.textContent=text};
@@ -312,7 +329,7 @@ function scheduleAnalysisSync(batchId,attempt=0){setTimeout(async()=>{
  if(attempt<11)scheduleAnalysisSync(batchId,attempt+1);
 },15000)}
 setTimeout(()=>{if(mode==='cloud'){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}},3500);
-window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}});
+window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit&&!document.querySelector('[data-plan-editing="true"]')){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}});
 
 function openSummaryPaste(record){
  let modal=$('#summaryPaste');if(modal)modal.remove();
