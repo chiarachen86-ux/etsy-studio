@@ -248,7 +248,7 @@ function showFolderAuthorization(request,{full=false}={}){
  });
 }
 function resumeFolderCreation(){
- if(folderResumeStarted||mode!=='cloud'||!session)return;
+ if(folderResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
  let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}
  if(!pending)return;if(!matchingFolderAuthorization(pending,session.user.id,folderOAuthReturn)){if(pending.owner!==session.user.id||Date.now()-pending.at>3600000)sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}folderResumeStarted=true;
  if(pending.owner!==session.user.id||Date.now()-pending.at>3600000){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);msg('建夹请求已失效，请重新点击确认');return}
