@@ -20,6 +20,9 @@ function context(options,{requireId=false}={}){
 }
 
 function client(ctx){
+ // Keep native fetch detached from our context object: Web API receiver
+ // checks reject ctx.fetchImpl(...) as an Illegal invocation in browsers.
+ const fetchImpl=ctx.fetchImpl;
  async function request(path,{params={},method='GET',body}={}){
   const url=new URL('https://www.googleapis.com/drive/v3/'+path);
   for(const [key,value] of Object.entries(params))url.searchParams.set(key,String(value));
@@ -27,7 +30,7 @@ function client(ctx){
   if(ctx.resourceKey)headers['X-Goog-Drive-Resource-Keys']=ctx.parentId+'/'+ctx.resourceKey;
   if(body)headers['Content-Type']='application/json';
   let response;
-  try{response=await ctx.fetchImpl(url.href,{method,headers,signal:ctx.signal||AbortSignal.timeout(30000),...(body?{body:JSON.stringify(body)}:{})})}
+  try{response=await fetchImpl(url.href,{method,headers,signal:ctx.signal||AbortSignal.timeout(30000),...(body?{body:JSON.stringify(body)}:{})})}
   catch{throw new FolderDeleteError(method==='PATCH'?'移入回收站的结果待核对，请先检查后重试':'读取 Drive 文件夹失败，请检查后重试',method==='PATCH'?'UNCERTAIN':'READ_FAILED',{folderId:ctx.folderId||undefined})}
   let data;try{data=await response.json()}catch{}
   if(!response.ok){

@@ -8,6 +8,19 @@ const parent=id=>({id,name:'Save location',mimeType:mime,trashed:false});
 const folder=(id,name,parentId,trashed=false)=>({id,name,mimeType:mime,parents:[parentId],trashed,capabilities:{canTrash:true}});
 const input=(fetchImpl,extra={})=>({parentUrl:'https://drive.google.com/drive/folders/save-root',folderId:'selected',expectedName:'British Shorthair（英国短毛猫） -蜡烛',token:'private-test-token',fetchImpl,...extra});
 
+test('browser fetch is not called with the request context as its Window receiver',async()=>{
+ let trashed=false,writes=0;
+ async function browserFetch(raw,init){
+  // Native browser Web APIs reject an arbitrary object as their receiver.
+  if(this!==undefined&&this!==globalThis)throw new TypeError('Illegal invocation');
+  if(new URL(raw).pathname.endsWith('/save-root'))return response(parent('save-root'));
+  if(init.method==='PATCH'){writes++;trashed=true}
+  return response(folder('selected','British Shorthair（英国短毛猫） -蜡烛','save-root',trashed));
+ }
+ const resolved=await resolveDriveFolderDeletion(input(browserFetch));assert.equal(resolved.id,'selected');assert.equal(writes,0);
+ const result=await trashDriveFolder(input(browserFetch));assert.equal(result.trashed,true);assert.equal(writes,1);
+});
+
 test('only the verified selected child is trashed with PATCH and its state is read back',async()=>{
  const calls=[];let trashed=false;
  const result=await trashDriveFolder(input(async(raw,init)=>{
