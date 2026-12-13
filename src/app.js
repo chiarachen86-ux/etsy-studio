@@ -1,7 +1,7 @@
 import {renameFolder} from './folder-names.js';
 import {parseAnalysis,fixedSummaryPayload,summaryTypes} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
-import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
+import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
@@ -122,7 +122,7 @@ $('#authButton').onclick=()=>run(async()=>{
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
 $('#refreshCloud').onclick=()=>run(async()=>{try{await loadCloud();msg('已读取云端最新数据')}catch(e){cloudError=true;draw();throw e}});
-$('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;draw();msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器');if(mode==='cloud'&&shouldAnalyze(state.kind,data,old))await handoffDocument(data)})});
+$('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;draw();msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
 $('#cancel').onclick=()=>{if(!busy){$('#modal').classList.remove('open');edit=null;sourceScan=null;sessionStorage.removeItem(SOURCE_DRAFT)}};
 $('#menu').onclick=()=>$('#side').classList.toggle('open');
 $('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){view=b.dataset.view;draw()}};
@@ -190,7 +190,7 @@ client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landin
 function batchFields(rec,defaults={}){
  const date=rec?.date||defaults.date||today(),sourceType=rec?.sourceType||defaults.sourceType||'document';
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date)+field('sourceType','批次来源','select',sourceType,false,[{value:'document',label:'需求文档'},{value:'folder',label:'图片文件夹'}])+
- '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span id="docBridgeInfo" class="notice"></span><span class="muted">保存成功后，将把文档链接和“帮我分析需求”自动发送到已配置的 ChatGPT 对话。需安装交接扩展；尚未安装时会显示操作提示。</span></div>'+
+ '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span id="docBridgeInfo" class="notice"></span><span class="muted">保存只保存批次资料。需要开始分析时，点击生产总览中该批次的“分析需求”，再由扩展发送到指定 ChatGPT 对话。</span></div>'+
  '<div class="field full" data-source="folder">'+field('folder','Google Drive 图片文件夹链接','url',rec?.folder||defaults.folder||'',true)+(rec?'<p class="muted">已保存的文件夹来源；如需建立新的图片任务，请新增批次后重新统计。</p>':field('productName','产品名称','text',defaults.productName||'',true)+'<p class="muted">按图片文件名识别类型，包含子文件夹；只统计图片。统计结果核对后，会同时建立产品、分类任务和单张图片记录。</p><div class="actions"><button type="button" class="btn" id="readFolder">读取并统计图片</button><button type="button" class="btn" id="authorizeDrive" hidden>重新授权 Drive 只读信息</button></div><p id="scanState" role="status" aria-live="polite"></p><div id="scanPreview"></div>')+'</div>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true);
 }
 function setupBatchForm(rec){
@@ -239,7 +239,7 @@ function renderFolderPreview(page=0){
 
 let lastAnalysisJob=null,lastAnalysisState='';
 function analysisTarget(){return raw.profiles.find(p=>p.user_id===session?.user.id)?.analysis_chat_url||''}
-function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">保存需求文档后，交接扩展会把链接和“帮我分析需求”自动发送到此对话。扩展需要在使用工作台的每台电脑上安装一次。分析完成后返回工作台，可自动同步最新需求统计；也可在生产总览点击“同步最新需求”。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a></div>'}
+function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">点击生产总览中的“分析需求”后，交接扩展会把文档链接和分析指令自动发送到此对话；新建或编辑批次时点“保存”不会发送。扩展需要在使用工作台的每台电脑上安装一次。分析完成后返回工作台，可自动同步最新需求统计；也可在生产总览点击“同步最新需求”。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a></div>'}
 async function saveAnalysisTarget(){
  const target=chatTarget($('#analysisTarget').value);
  const {error}=await client.from('profiles').update({analysis_chat_url:target,updated_at:new Date().toISOString()}).eq('user_id',session.user.id);if(error)throw error;await loadCloud();msg('需求分析对话已保存到当前账号');
@@ -253,7 +253,7 @@ function analysisPanel(){
  return panel;
 }
 async function handoffDocument(record){
- const panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';msg('批次已保存，正在自动发送需求…');
+ const panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';msg('正在向指定 ChatGPT 对话发送分析指令…');
  try{
   const target=chatTarget(analysisTarget()),prompt=analysisPrompt(record.doc);
   $('#analysisMessageText').value=prompt;$('#openAnalysis').href=target;$('#openAnalysis').hidden=false;
@@ -274,7 +274,7 @@ window.addEventListener('message',event=>{
 
 let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
 function renderBridgeState(){
- const text=bridgeConnected===true?(bridgePromptCompatible?'自动发送：扩展已连接':'自动发送未就绪：请更新扩展到 1.1.3'):bridgeConnected===false?'自动发送未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.1.3'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
  if($('#bridgeState'))$('#bridgeState').textContent=text;
  if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.3，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
 }

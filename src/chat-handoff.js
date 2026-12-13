@@ -6,7 +6,6 @@ export function analysisPrompt(link){
  if(url.protocol!=='https:'||url.username||url.password)throw Error('请使用完整的 HTTPS 需求文档链接');
  return documentPrompt(url.href);
 }
-export function shouldAnalyze(kind,record,previous){return kind==='batch'&&(record.sourceType||'document')==='document'&&!!record.doc?.trim()&&(!previous||previous.doc!==record.doc)}
 export function bridgeInfo(timeout=700){return new Promise(resolve=>{const nonce=crypto.randomUUID();const handler=e=>{if(e.source===window&&e.origin===location.origin&&e.data?.channel===BRIDGE_CHANNEL&&e.data.type==='PONG'&&e.data.nonce===nonce){cleanup();resolve({available:true,version:e.data.version||'旧版',promptVersion:e.data.promptVersion||0})}};const timer=setTimeout(()=>{cleanup();resolve({available:false})},timeout);function cleanup(){clearTimeout(timer);window.removeEventListener('message',handler)}window.addEventListener('message',handler);window.postMessage({channel:BRIDGE_CHANNEL,type:'PING',nonce},location.origin)})}
 export async function bridgePing(timeout=700){return (await bridgeInfo(timeout)).available}
 
