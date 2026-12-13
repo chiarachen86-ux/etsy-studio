@@ -90,7 +90,7 @@ async function persist(kind,r,isEdit){
  }
  if(kind==='batch'&&!isEdit)r.name=batchDateName(r.date);
  const row={...toRow(kind,r),updated_at:now};if(isEdit)delete row.created_at;
- if(kind==='batch'&&isEdit){const previous=raw.batches.find(b=>b.id===r.id);if(previous&&(previous.doc_url||'')!==(row.doc_url||'')){row.source_summary={...previous.source_summary};delete row.source_summary.analysis;}}
+ if(kind==='batch'&&isEdit){const previous=raw.batches.find(b=>b.id===r.id);if(previous&&(previous.doc_url||'')!==(row.doc_url||'')){row.source_summary={...previous.source_summary,...row.source_summary};delete row.source_summary.analysis;}}
  ops.push({table:tableFor[kind],action:isEdit?'update':'insert',row});
  await apply(ops);
 }
@@ -191,7 +191,7 @@ function batchFields(rec,defaults={}){
  const date=rec?.date||defaults.date||today(),sourceType=rec?.sourceType||defaults.sourceType||'document';
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date)+field('sourceType','批次来源','select',sourceType,false,[{value:'document',label:'需求文档'},{value:'folder',label:'图片文件夹'}])+
  '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span id="docBridgeInfo" class="notice"></span><span class="muted">保存只保存批次资料。需要开始分析时，点击生产总览中该批次的“分析需求”，再由扩展发送到指定 ChatGPT 对话。</span></div>'+
- '<div class="field full" data-source="folder">'+field('folder','Google Drive 图片文件夹链接','url',rec?.folder||defaults.folder||'',true)+(rec?'<p class="muted">已保存的文件夹来源；如需建立新的图片任务，请新增批次后重新统计。</p>':field('productName','产品名称','text',defaults.productName||'',true)+'<p class="muted">按图片文件名识别类型，包含子文件夹；只统计图片。统计结果核对后，会同时建立产品、分类任务和单张图片记录。</p><div class="actions"><button type="button" class="btn" id="readFolder">读取并统计图片</button><button type="button" class="btn" id="authorizeDrive" hidden>重新授权 Drive 只读信息</button></div><p id="scanState" role="status" aria-live="polite"></p><div id="scanPreview"></div>')+'</div>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true);
+ '<div class="field full" data-source="folder">'+field('folder','Google Drive 图片文件夹链接','url',rec?.folder||defaults.folder||'',true)+(rec?'<p class="muted">已保存的文件夹来源；如需建立新的图片任务，请新增批次后重新统计。</p>':field('productName','产品名称','text',defaults.productName||'',true)+'<p class="muted">按图片文件名识别类型，包含子文件夹；只统计图片。统计结果核对后，会同时建立产品、分类任务和单张图片记录。</p><div class="actions"><button type="button" class="btn" id="readFolder">读取并统计图片</button><button type="button" class="btn" id="authorizeDrive" hidden>重新授权 Drive 只读信息</button></div><p id="scanState" role="status" aria-live="polite"></p><div id="scanPreview"></div>')+'</div>'+field('saveAddress','文件保存地址','text',rec?.saveAddress||defaults.saveAddress||'',true)+'<p class="field full muted">填写用于保存本批次文件的文件夹链接或本地路径。</p>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true);
 }
 function setupBatchForm(rec){
  sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;$('#field-sourceType').required=true;
@@ -201,7 +201,7 @@ function setupBatchForm(rec){
  $('#field-sourceType').onchange=()=>{sourceScan=null;$('#scanPreview')?.replaceChildren();show()};show();
  if(!rec){$('#readFolder').onclick=()=>run(readBatchFolder);$('#authorizeDrive').onclick=()=>run(authorizeDrive);$('#field-folder').oninput=()=>{sourceScan=null;$('#scanPreview').replaceChildren();$('#scanState').textContent='链接已更改，请重新统计。'}};
 }
-function batchDraft(){const f=new FormData($('#form'));return Object.fromEntries(['name','date','sourceType','doc','folder','productName','notes'].map(k=>[k,String(f.get(k)||'')]))}
+function batchDraft(){const f=new FormData($('#form'));return Object.fromEntries(['name','date','sourceType','doc','folder','productName','saveAddress','notes'].map(k=>[k,String(f.get(k)||'')]))}
 async function authorizeDrive(){
  const draft=batchDraft();driveFolder(draft.folder);if(!session)throw Error('请先登录 Google 账号再授权读取 Drive');
  sessionStorage.setItem(SOURCE_DRAFT,JSON.stringify({owner:session.user.id,draft,at:Date.now()}));

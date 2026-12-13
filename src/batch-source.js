@@ -89,7 +89,7 @@ export function folderImport(draft,scan,makeId=uuid){
  const batch={...draft,id:makeId(),name:batchDateName(draft.date),sourceType:'folder',doc:''},product={id:makeId(),batch:batch.id,name:draft.productName.trim(),folder:draft.folder,source:draft.folder,type:'',notes:''};
  const counts=summarize(scan.files),taskIds=new Map(),ops=[];
  const summary={counts,total:scan.files.length,ignored:scan.ignored.length,scannedAt:scan.scannedAt,classification:'filename'};
- ops.push({table:'batches',action:'insert',row:{...toRow('batch',batch),source_summary:summary}});
+ ops.push({table:'batches',action:'insert',row:{...toRow('batch',batch),source_summary:{...summary,saveAddress:batch.saveAddress?.trim()||''}}});
  ops.push({table:'products',action:'insert',row:toRow('product',product)});
  for(const [type,planned] of Object.entries(counts)){
   const task={id:makeId(),product:product.id,type,planned,done:0,status:'待开始',notes:'按文件夹现有图片数量建立，完成数量待人工确认。'};taskIds.set(type,task.id);ops.push({table:'task_groups',action:'insert',row:toRow('task',task)});
