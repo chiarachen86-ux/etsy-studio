@@ -1,5 +1,5 @@
 import {renameFolder} from './folder-names.js';
-import {parseAnalysis,fixedSummaryPayload} from './analysis-summary.js';
+import {parseAnalysis,fixedSummaryPayload,summaryTypes} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
 import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
@@ -7,7 +7,7 @@ import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
 import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kindFor,recycleOps,purgeOps,backup,importOps} from './data.js';
 
-const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=["原图","场景图","人物场景图","礼品图","首图","尺寸图","品种选择图","植物选择图","字体/款式选择图","如何定制图","其他"];
+const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=[...summaryTypes,'其他'];
 const sample={batches:[{id:"b1",name:"宠物纪念玻璃花盆",doc:"",status:"进行中",date:"2026-12-08",notes:"宠物 Memorial 与 Birthday 系列"}],products:[{id:"p1",batch:"b1",name:"玻璃花盆宠物纪念",type:"玻璃花盆",folder:"",source:"",notes:"宠物纪念与生日主题；图片 1:1。"}],tasks:[{id:"t1",product:"p1",type:"场景图",planned:8,done:0,status:"待开始",skill:"玻璃花盆场景图 Skill",output:"",notes:"单个产品场景图，场景差异化。"},{id:"t2",product:"p1",type:"尺寸图",planned:1,done:0,status:"待开始",skill:"尺寸图 Skill",output:"",notes:"1:1，英文标注。"}],qa:[],trash:[]};
 
 let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',session=null,busy=false,reading=0,cloudError=false,epoch=0;
@@ -37,7 +37,7 @@ function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-actio
 function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
 function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
-function batches(){return head("需求批次","支持需求文档或图片文件夹；批次名称按日期自动生成。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th><th>操作</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td><td>'+((b.sourceType||'document')==='document'&&b.doc?'<button class="link" data-action="analyze-document" data-id="'+esc(b.id)+'">分析需求</button> ':'')+'<button class="link" data-action="edit-batch" data-id="'+esc(b.id)+'">编辑</button> <button class="link" data-action="del" data-kind="batches" data-id="'+esc(b.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
+function batches(){return head("需求批次","批次操作已移至生产总览，可在那里分析需求、编辑和删除。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td></tr>').join("")+'</tbody></table></div>'}
 function products(){return head("产品管理","产品归属于批次，集中管理设计要求和 Drive 素材。",btn("new-product","＋ 新建产品","primary"))+listToolbar("搜索产品名称或类型")+'<div class="tablewrap"><table><thead><tr><th>产品名称</th><th>批次</th><th>类型</th><th>任务数</th><th>Drive 文件夹</th><th>操作</th></tr></thead><tbody>'+db.products.map(p=>'<tr data-search="'+esc((p.name+" "+p.type).toLowerCase())+'"><td><b>'+esc(p.name)+'</b><br><span class="muted">'+esc(p.notes)+'</span></td><td>'+esc(bname(p.batch))+'</td><td>'+esc(p.type)+'</td><td>'+db.tasks.filter(t=>t.product===p.id).length+' 类</td><td>'+(safeUrl(p.folder)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.folder))+'">打开 Drive ↗</a>':'—')+'</td><td><button class="link" data-action="add-task" data-id="'+esc(p.id)+'">加任务</button> <button class="link" data-action="edit-product" data-id="'+esc(p.id)+'">编辑</button> <button class="link" data-action="del" data-kind="products" data-id="'+esc(p.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
 function tasks(){return head("图片任务","按类型汇总数量，逐条记录制作进度。",btn("new-task","＋ 新建任务","primary"))+listToolbar("搜索产品、任务类型或 Skill")+'<div class="tablewrap"><table><thead><tr><th>产品</th><th>图片类型</th><th>计划</th><th>完成</th><th>剩余</th><th>进度</th><th>状态</th><th>操作</th></tr></thead><tbody>'+db.tasks.map(t=>'<tr data-search="'+esc((pname(t.product)+" "+t.type+" "+t.skill).toLowerCase())+'"><td>'+esc(pname(t.product))+'</td><td>'+esc(t.type)+'</td><td>'+t.planned+'</td><td>'+t.done+'</td><td>'+Math.max(0,t.planned-t.done)+'</td><td>'+Math.round((t.done/(t.planned||1))*100)+'%</td><td>'+pill(t.status)+'</td><td><button class="link" data-action="copy" data-id="'+esc(t.id)+'">复制指令</button> <button class="link" data-action="edit-task" data-id="'+esc(t.id)+'">编辑</button> <button class="link" data-action="del" data-kind="tasks" data-id="'+esc(t.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
 function qa(){return head("质量检查","人工质检模式；AI 图片分析暂未接入。",btn("new-qa","＋ 新建质检记录","primary"))+'<div class="notice">选择图片后记录通过或返工、问题原因和返工次数。AI 质检尚未接入。</div><div class="panel">'+(db.qa.map(q=>'<div class="batch row"><div><b>'+esc(q.name)+'</b><div class="muted">'+esc(pname(q.product))+' · '+esc(q.type)+' · 返工 '+q.rework+' 次</div></div>'+pill(q.result)+' <button class="link" data-action="edit-qa" data-id="'+esc(q.id)+'">检查</button></div>').join("")||'<div class="empty">暂无质检记录</div>')+'</div>'}
@@ -274,11 +274,11 @@ window.addEventListener('message',event=>{
 
 let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
 function renderBridgeState(){
- const text=bridgeConnected===true?(bridgePromptCompatible?'自动发送：扩展已连接':'自动发送未就绪：请更新扩展到 1.1.2'):bridgeConnected===false?'自动发送未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ const text=bridgeConnected===true?(bridgePromptCompatible?'自动发送：扩展已连接':'自动发送未就绪：请更新扩展到 1.1.3'):bridgeConnected===false?'自动发送未就绪：当前网页未连接扩展':'正在检测自动发送…';
  if($('#bridgeState'))$('#bridgeState').textContent=text;
- if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.2，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
+ if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.3，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
 }
-async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=3;renderBridgeState()}finally{bridgeProbeRunning=false}}
+async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=4;renderBridgeState()}finally{bridgeProbeRunning=false}}
 $('#checkBridge').onclick=checkBridgeConnection;
 window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);
@@ -290,7 +290,7 @@ async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  syncingAnalysis=true;
  const owner=session?.user.id,documentUrl=record.doc;
  const status=text=>{analysisSyncStates[record.id]=text;for(const el of document.querySelectorAll('[data-sync-status]'))if(el.dataset.syncStatus===record.id)el.textContent=text};
- status(providedPayload?'正在核对粘贴的八项统计…':'正在读取指定对话的最新分析…');
+ status(providedPayload?'正在核对粘贴的分类统计…':'正在读取指定对话的最新分析…');
  try{
   const payload=providedPayload||await readLatestAnalysis(analysisTarget());
   if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);status('ChatGPT 仍在分析，正在等待完整回复');msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
@@ -317,6 +317,6 @@ window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit){const late
 function openSummaryPaste(record){
  let modal=$('#summaryPaste');if(modal)modal.remove();
  modal=document.createElement('div');modal.id='summaryPaste';modal.className='modal open';
- modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴 ChatGPT 汇总</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">粘贴完整八列表格：可以是汇总表，或第一列为“文件夹名称”、后七列为图片数量的逐文件夹表。</p><label for="summaryPasteText">八项统计表格</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴 ChatGPT 汇总</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">粘贴完整分类统计表格：可以是汇总表，或第一列为“文件夹名称”、其余列为图片数量的逐文件夹表。</p><label for="summaryPasteText">图片分类统计表格</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
  document.body.append(modal);$('#cancelSummaryPaste').onclick=()=>modal.remove();$('#saveSummaryPaste').onclick=()=>run(async()=>{if(syncingAnalysis)throw Error('同步仍在进行，请稍后保存');const payload=fixedSummaryPayload($('#summaryPasteText').value,record.doc);await syncAnalysis(record,{payload});modal.remove()});$('#summaryPasteText').focus();
 }

@@ -1,5 +1,6 @@
 import {uuid,toRow} from './data.js';
-export const imageTypes=['原图','场景图','人物场景图','礼品图','首图','尺寸图','品种选择图','植物选择图','字体/款式选择图','如何定制图','其他'];
+import {IMAGE_TYPES} from '../extension/image-types.js';
+export const imageTypes=[...IMAGE_TYPES,'其他'];
 export const driveMetadataScope='https://www.googleapis.com/auth/drive.metadata.readonly';
 export function today(date=new Date()){const p=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));return `${p.year}-${p.month}-${p.day}`}
 export function batchDateName(date=today()){if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw Error('请选择有效日期');const [y,m,d]=date.split('-');if(new Date(date+'T12:00:00Z').toISOString().slice(0,10)!==date)throw Error('日期无效');return `${m}.${d}.${y.slice(-2)}`}
@@ -10,10 +11,16 @@ const aliases={
  '人物场景图':['人物场景图','人宠场景图','人物场景'],
  '礼品图':['礼品图','礼物图','gift'],
  '首图':['首图','主图','main image','hero'],
+ '产品细节图':['产品细节图','细节图','product detail'],
+ '产品前后对比图':['产品前后对比图','前后对比图','before after comparison'],
+ '前后展示图':['前后展示图'],
+ '产品特点图':['产品特点图','特点图','卖点图','product features'],
+ '风格选择图':['风格选择图','照片风格选择图','款式选择图','款式选择','style selection'],
+ '花语图':['花语图'],
  '尺寸图':['尺寸图','尺寸','size chart','dimension'],
  '品种选择图':['品种选择图','品种选择','breed chart','breed selection'],
  '植物选择图':['植物选择图','植物选择','plant selection'],
- '字体/款式选择图':['字体/款式选择图','字体选择图','字体选择','款式选择图','款式选择','font selection'],
+ '字体选择图':['字体/款式选择图','字体选择图','字体选择','font selection'],
  '如何定制图':['如何定制图','如何定制','定制步骤','how to order','how to customize']
 };
 export function classifyName(name){
