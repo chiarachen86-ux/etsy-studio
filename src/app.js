@@ -15,6 +15,8 @@ import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,queueOriginalGene
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
+import {APP_VERSION,RELEASE_ID} from './release.js';
+import {checkedRelease,appUpdateUrl} from './app-update.js';
 import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kindFor,recycleOps,purgeOps,backup,importOps} from './data.js';
 
 const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=[...summaryTypes,'其他'];
@@ -40,7 +42,8 @@ function saveDemo(){localStorage.setItem(KEY,JSON.stringify(db))}
 function loadDemo(){try{const d=JSON.parse(localStorage.getItem(KEY));return d&&['batches','products','tasks','qa','trash'].every(k=>Array.isArray(d[k]))?{...emptyDb(),...d}:structuredClone({...sample,images:[]})}catch{return structuredClone({...sample,images:[]})}}
 function chrome(){
  $('#modeBanner').textContent=mode==='cloud'?'云端模式 · 当前账号的数据保存在 Supabase':mode==='demo'?'本地演示 · 数据只保存在本浏览器，不会自动上传':mode==='loading'?'正在连接 Supabase…':'登录 Google 账号使用云端工作台，也可查看本地演示';
- $('.aside-foot').textContent=mode==='cloud'?'云端工作台 · MVP 0.2':'Etsy Studio · MVP 0.2';
+ $('.aside-foot').textContent=(mode==='cloud'?'云端工作台':'Etsy Studio')+' · v'+APP_VERSION;
+ $('#appVersion').textContent='工作台 v'+APP_VERSION;$('#updateApp').disabled=busy||reading>0;
  $('#authButton').textContent=session?'退出登录':'Google 登录';$('#authButton').disabled=busy||reading>0;
  $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud';$('#refreshCloud').disabled=busy||reading>0;
  $('#syncState').textContent=mode==='cloud'?(busy?'正在处理…':reading?'正在读取云端…':cloudError?'云端读取失败':session.user.email||'已登录'):mode==='demo'?'● 本地演示':'未登录';
@@ -159,6 +162,15 @@ $('#authButton').onclick=()=>run(async()=>{
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
 $('#refreshCloud').onclick=()=>run(async()=>{try{await loadCloud();msg('已读取云端最新数据')}catch(e){cloudError=true;draw();throw e}});
+$('#updateApp').onclick=()=>{
+ if(busy||reading||edit||hasPlanEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('请先完成当前操作或关闭弹窗，再更新工作台');return}
+ run(async()=>{
+  let release=RELEASE_ID;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+  try{const url=new URL('version.json',siteUrl);url.searchParams.set('_check',String(Date.now()));const response=await fetch(url.href,{cache:'no-store',signal:controller.signal});if(response.ok)release=checkedRelease(await response.json()).release}catch{}finally{clearTimeout(timer)}
+  if(reading||edit||hasPlanEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('检测到尚未完成的操作，请先保存或关闭弹窗，再更新');return}
+  location.assign(appUpdateUrl(location.href,siteUrl,release));
+ });
+};
 $('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;draw();msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
 $('#cancel').onclick=()=>{if(!busy){$('#modal').classList.remove('open');edit=null;sourceScan=null;sessionStorage.removeItem(SOURCE_DRAFT)}};
 $('#menu').onclick=()=>$('#side').classList.toggle('open');

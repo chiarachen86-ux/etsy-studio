@@ -1,3 +1,4 @@
+import {APP_VERSION} from './release.js';
 const folderMime='application/vnd.google-apps.folder';
 const idPattern=/^[A-Za-z0-9_-]+$/;
 const fields='id,name,mimeType,parents,trashed,capabilities(canTrash)';
@@ -31,7 +32,11 @@ function client(ctx){
   if(body)headers['Content-Type']='application/json';
   let response;
   try{response=await fetchImpl(url.href,{method,headers,signal:ctx.signal||AbortSignal.timeout(30000),...(body?{body:JSON.stringify(body)}:{})})}
-  catch{throw new FolderDeleteError(method==='PATCH'?'移入回收站的结果待核对，请先检查后重试':'读取 Drive 文件夹失败，请检查后重试',method==='PATCH'?'UNCERTAIN':'READ_FAILED',{folderId:ctx.folderId||undefined})}
+  catch(error){
+   const reason=/Illegal invocation|incompatible receiver/i.test(String(error?.message||''))?'BROWSER_CALL':error?.name==='TimeoutError'?'TIMEOUT':error?.name==='AbortError'?'ABORTED':'NETWORK';
+   const label={BROWSER_CALL:'浏览器调用异常',TIMEOUT:'连接超时',ABORTED:'请求已取消',NETWORK:'网络连接失败'}[reason];
+   throw new FolderDeleteError(method==='PATCH'?'移入回收站的结果待核对，请先检查后重试':'读取 Drive 文件夹失败（'+label+'，工作台 v'+APP_VERSION+'），请检查后重试',method==='PATCH'?'UNCERTAIN':'READ_FAILED',{folderId:ctx.folderId||undefined,reason});
+  }
   let data;try{data=await response.json()}catch{}
   if(!response.ok){
    const reasons=(data?.error?.errors||[]).map(error=>error.reason),message=data?.error?.message||'';

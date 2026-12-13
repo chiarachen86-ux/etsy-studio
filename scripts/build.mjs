@@ -1,5 +1,6 @@
 import {build} from 'esbuild';
 import {mkdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {APP_VERSION,RELEASE_ID} from '../src/release.js';
 await rm('_site',{recursive:true,force:true});
 await mkdir('_site/assets',{recursive:true});
 const result=await build({entryPoints:['src/app.js'],bundle:true,minify:true,format:'esm',target:'es2022',outdir:'_site/assets',entryNames:'app-[hash]',metafile:true});
@@ -8,6 +9,7 @@ if(!output)throw Error('Missing browser entry bundle');
 const source=await readFile('index.html','utf8');
 if(!source.includes('./assets/app.js'))throw Error('Missing module entry in index.html');
 await writeFile('_site/index.html',source.replace('./assets/app.js','./'+output.replace(/^_site\//,'')));
+await writeFile('_site/version.json',JSON.stringify({version:APP_VERSION,release:RELEASE_ID,asset:output.replace(/^_site\//,'')})+'\n');
 console.log('Built '+output+' with content fingerprint');
 const {execFileSync}=await import('node:child_process');
 execFileSync('python3',['scripts/package_bridge.py'],{stdio:'inherit'});

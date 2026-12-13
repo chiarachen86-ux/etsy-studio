@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveDriveFolderDeletion,trashDriveFolder} from '../src/folder-delete-drive.js';
+import {APP_VERSION} from '../src/release.js';
 
 const mime='application/vnd.google-apps.folder';
 const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
@@ -19,6 +20,10 @@ test('browser fetch is not called with the request context as its Window receive
  }
  const resolved=await resolveDriveFolderDeletion(input(browserFetch));assert.equal(resolved.id,'selected');assert.equal(writes,0);
  const result=await trashDriveFolder(input(browserFetch));assert.equal(result.trashed,true);assert.equal(writes,1);
+});
+
+test('transport failures identify their safe category and release without leaking credentials',async()=>{
+ for(const [error,reason] of [[new TypeError('Illegal invocation'),'BROWSER_CALL'],[Object.assign(new Error('timeout'),{name:'TimeoutError'}),'TIMEOUT'],[Object.assign(new Error('cancelled'),{name:'AbortError'}),'ABORTED'],[new TypeError('Failed to fetch'),'NETWORK']])await assert.rejects(resolveDriveFolderDeletion(input(async()=>{throw error})),failure=>failure.code==='READ_FAILED'&&failure.reason===reason&&failure.message.includes('工作台 v'+APP_VERSION)&&!failure.message.includes('private-test-token'));
 });
 
 test('only the verified selected child is trashed with PATCH and its state is read back',async()=>{

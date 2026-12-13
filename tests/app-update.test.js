@@ -1,0 +1,6 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {checkedRelease,appUpdateUrl} from '../src/app-update.js';
+const site='https://example.com/etsy-studio/';
+test('explicit update requests a fresh same-site entry and retains existing page state',()=>{const url=new URL(appUpdateUrl(site+'?view=dashboard#batch',site,'2026.12.13.5',123));assert.equal(url.searchParams.get('_release'),'2026.12.13.5');assert.equal(url.searchParams.get('_fresh'),'123');assert.equal(url.searchParams.get('view'),'dashboard');assert.equal(url.hash,'#batch');assert.equal(url.origin,'https://example.com');assert.throws(()=>appUpdateUrl(site+'?code=unexchanged',site,'release',123),/完成 Google 授权/);assert.throws(()=>appUpdateUrl('https://other.example/',site,'release',123),/无效/)});
+test('release metadata cannot redirect updates to arbitrary scripts or hosts',()=>{assert.deepEqual(checkedRelease({version:'1.5.1',release:'2026.12.13.5',asset:'assets/app-ABC123.js'}),{version:'1.5.1',release:'2026.12.13.5',asset:'assets/app-ABC123.js'});for(const asset of ['https://evil.example/app.js','../app.js','assets/../../../app.js'])assert.throws(()=>checkedRelease({version:'1.5.1',release:'2026.12.13.5',asset}),/无效/)});
