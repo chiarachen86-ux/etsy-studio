@@ -189,13 +189,13 @@ client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landin
 
 function batchFields(rec,defaults={}){
  const date=rec?.date||defaults.date||today(),sourceType=rec?.sourceType||defaults.sourceType||'document';
- return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date)+field('sourceType','批次来源','select',sourceType,false,[{value:'document',label:'需求文档'},{value:'folder',label:'图片文件夹'}])+
+ return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date,true)+'<input type="hidden" id="field-sourceType" name="sourceType" value="'+esc(sourceType)+'">'+
  '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span id="docBridgeInfo" class="notice"></span><span class="muted">保存只保存批次资料。需要开始分析时，点击生产总览中该批次的“分析需求”，再由扩展发送到指定 ChatGPT 对话。</span></div>'+
  '<div class="field full" data-source="folder">'+field('folder','Google Drive 图片文件夹链接','url',rec?.folder||defaults.folder||'',true)+(rec?'<p class="muted">已保存的文件夹来源；如需建立新的图片任务，请新增批次后重新统计。</p>':field('productName','产品名称','text',defaults.productName||'',true)+'<p class="muted">按图片文件名识别类型，包含子文件夹；只统计图片。统计结果核对后，会同时建立产品、分类任务和单张图片记录。</p><div class="actions"><button type="button" class="btn" id="readFolder">读取并统计图片</button><button type="button" class="btn" id="authorizeDrive" hidden>重新授权 Drive 只读信息</button></div><p id="scanState" role="status" aria-live="polite"></p><div id="scanPreview"></div>')+'</div>'+field('saveAddress','文件保存地址','text',rec?.saveAddress||defaults.saveAddress||'',true)+'<p class="field full muted">填写用于保存本批次文件的文件夹链接或本地路径。</p>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true);
 }
 function setupBatchForm(rec){
- sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;$('#field-sourceType').required=true;
- if(rec){$('#field-sourceType').disabled=true;const hidden=document.createElement('input');hidden.type='hidden';hidden.name='sourceType';hidden.value=rec.sourceType||'document';$('#fields').append(hidden);if(rec.sourceType==='folder')$('#field-folder').readOnly=true;}
+ sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;
+ if(rec?.sourceType==='folder')$('#field-folder').readOnly=true;
  $('#field-date').onchange=()=>{try{$('#field-name').value=batchDateName($('#field-date').value)}catch(e){msg(e.message)}};
  function show(){const type=$('#field-sourceType').value;document.querySelectorAll('[data-source]').forEach(el=>{el.hidden=el.dataset.source!==type;el.querySelectorAll('input').forEach(input=>input.disabled=el.hidden)});if(type!=='folder')sourceScan=null;}
  $('#field-sourceType').onchange=()=>{sourceScan=null;$('#scanPreview')?.replaceChildren();show()};show();
