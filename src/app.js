@@ -3,6 +3,7 @@ import {assertFolderCreateRequest,folderCreationRecord,createLocalFolder,matchin
 import {folderBatchRequest,assertFolderBatchRequest} from './folder-batch.js';
 import {parseDemandAnalysis,getImageRequirement,applySharedImageTemplate} from './demand-model.js';
 import {saveFolderPlanCount} from './folder-plans.js';
+import {completionRequest,assertCompletionRequest,scanDriveCompletion,scanLocalCompletion} from './completion-progress.js';
 import {renameFolder} from './folder-names.js';
 import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
@@ -18,10 +19,12 @@ const sample={batches:[{id:"b1",name:"宠物纪念玻璃花盆",doc:"",status:"�
 let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',session=null,busy=false,reading=0,cloudError=false,epoch=0;
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),id=uuid;
 let toastTimer,sourceScan=null,driveAccess=null,sourceResumed=false;
-const SOURCE_DRAFT='etsyStudioBatchDraftV1',FOLDER_CREATE_DRAFT='etsyStudioFolderCreateV1',FOLDER_CREATE_RECOVERY='etsyStudioFolderRecoveryV1';
+const SOURCE_DRAFT='etsyStudioBatchDraftV1',FOLDER_CREATE_DRAFT='etsyStudioFolderCreateV1',FOLDER_CREATE_RECOVERY='etsyStudioFolderRecoveryV1',COMPLETION_DRAFT='etsyStudioCompletionV1';
 const folderOAuthReturn=new URL(location.href).searchParams.get('folder_create');
+const completionOAuthReturn=new URL(location.href).searchParams.get('completion_scan');
 const localFolderParents=new Map();let folderCreating=false,folderResumeStarted=false;
 const folderCreationStates={};
+const completionStates={},completionAttempts=new Map();let completionResumeStarted=false,completionScheduled=false;
 const analysisSyncStates={};
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
 const storage={getItem:key=>sessionStorage.getItem(key),removeItem:key=>sessionStorage.removeItem(key),setItem(key,value){try{const d=JSON.parse(value);delete d.provider_token;delete d.provider_refresh_token;sessionStorage.setItem(key,JSON.stringify(d))}catch{sessionStorage.setItem(key,value)}}};
@@ -43,7 +46,7 @@ function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产�
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
 function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
 function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
-function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates,folderCreationStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
+function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates,folderCreationStates,completionStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
 function batches(){return head("需求批次","批次操作已移至生产总览，可在那里分析需求、编辑和删除。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td></tr>').join("")+'</tbody></table></div>'}
 function products(){return head("产品管理","产品归属于批次，集中管理设计要求和 Drive 素材。",btn("new-product","＋ 新建产品","primary"))+listToolbar("搜索产品名称或类型")+'<div class="tablewrap"><table><thead><tr><th>产品名称</th><th>批次</th><th>类型</th><th>任务数</th><th>Drive 文件夹</th><th>操作</th></tr></thead><tbody>'+db.products.map(p=>'<tr data-search="'+esc((p.name+" "+p.type).toLowerCase())+'"><td><b>'+esc(p.name)+'</b><br><span class="muted">'+esc(p.notes)+'</span></td><td>'+esc(bname(p.batch))+'</td><td>'+esc(p.type)+'</td><td>'+db.tasks.filter(t=>t.product===p.id).length+' 类</td><td>'+(safeUrl(p.folder)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.folder))+'">打开 Drive ↗</a>':'—')+'</td><td><button class="link" data-action="add-task" data-id="'+esc(p.id)+'">加任务</button> <button class="link" data-action="edit-product" data-id="'+esc(p.id)+'">编辑</button> <button class="link" data-action="del" data-kind="products" data-id="'+esc(p.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
@@ -66,7 +69,7 @@ async function loadCloud(){
   // A routine poll must not close navigation, clear search or interrupt a form.
   if(changed&&!edit&&!hasPlanEdits()&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
  }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit)draw()}throw e}
- finally{reading--;chrome()}
+ finally{reading--;chrome();scheduleCompletionRefresh()}
 }
 async function refreshInBackground(){if(mode!=='cloud'||busy||reading||edit||hasPlanEdits())return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
 async function run(fn){if(busy)return;busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
@@ -134,7 +137,7 @@ $('#authButton').onclick=()=>run(async()=>{
  if(!session)return login();
  if(!confirm('退出当前账号？云端记录会保留。'))return;
  const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;
- ++epoch;session=null;driveAccess=null;sessionStorage.removeItem(SOURCE_DRAFT);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);localFolderParents.clear();raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
+ ++epoch;session=null;driveAccess=null;sessionStorage.removeItem(SOURCE_DRAFT);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);sessionStorage.removeItem(COMPLETION_DRAFT);localFolderParents.clear();raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
 });
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
@@ -179,6 +182,7 @@ $('#root').onclick=e=>{
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
  if(a==='confirm-create-folders'){const batch=db.batches.find(r=>r.id===i);if(!batch)return;if(hasFolderNameEdit(i)){msg('请先确认所有文件夹名称修改');return}run(()=>performFolderCreation(folderBatchRequest(batch,session?.user.id)));return}
+ if(a==='scan-completion'){if(hasFolderNameEdit(i)||hasPlanEdits()){msg('请先保存数量和文件夹名称修改');return}run(()=>refreshCompletion(i));return}
  if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
   const editor=b.closest('[data-folder-editor]');if(!editor)return;
   const input=editor.querySelector('[data-folder-input]');
@@ -225,7 +229,7 @@ async function setSession(next){
  if(next?.provider_token){let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{}driveAccess={token:next.provider_token,owner:next.user.id,createScope:matchingFolderAuthorization(pending,next.user.id,folderOAuthReturn)?pending.scope:undefined};}
  if(driveAccess&&driveAccess.owner!==next?.user.id)driveAccess=null;
  if(next?.user.id===session?.user.id&&mode==='cloud'){session=next;chrome();resumeAuthorizedWork();return}
- for(const key of Object.keys(folderCreationStates))delete folderCreationStates[key];localFolderParents.clear();$('#folderAuthorization')?.remove();
+ for(const key of Object.keys(folderCreationStates))delete folderCreationStates[key];for(const key of Object.keys(completionStates))delete completionStates[key];completionAttempts.clear();localFolderParents.clear();$('#folderAuthorization')?.remove();
  const ticket=++authTicket;++epoch;session=next;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open');
  if(!next){mode='signedout';cloudError=false;draw();return}
  mode='cloud';cloudError=true;$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
@@ -261,7 +265,7 @@ function showFolderAuthorization(request,{full=false}={}){
   try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+scope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);throw error}
  });
 }
-function resumeAuthorizedWork(){if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft()}
+function resumeAuthorizedWork(){if(completionOAuthReturn){resumeCompletionScan();return}if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft()}
 function resumeFolderCreation(){
  if(folderResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
  let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}
@@ -315,6 +319,69 @@ async function performFolderCreation(request){
   state.message='已完成 '+state.completed+'/'+state.total+' 个文件夹；'+(current?current.name+'：':'')+(error.name==='AbortError'?'已取消目录选择':error.message||'请检查后重试');
   if(error.name==='AbortError'){msg(state.message);return}throw error;
  }finally{folderCreating=false;state.running=false;draw()}
+}
+
+async function authorizeCompletionScan(request){
+ if(mode!=='cloud'||!session)throw Error('请先登录正式工作台，再读取保存地址中的图片');
+ assertCompletionRequest(request,db.batches.find(b=>b.id===request.batchId));
+ const attempt=crypto.randomUUID(),redirect=new URL(siteUrl);
+ redirect.searchParams.set('completion_scan',attempt);
+ sessionStorage.setItem(COMPLETION_DRAFT,JSON.stringify({batchId:request.batchId,signature:request.signature,owner:session.user.id,attempt,at:Date.now()}));
+ msg('请授权读取 Google Drive 文件名，返回后会继续统计完成进度');
+ try{
+  const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error;
+ }catch(error){sessionStorage.removeItem(COMPLETION_DRAFT);throw error}
+}
+function resumeCompletionScan(){
+ if(completionResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
+ const consume=()=>{completionResumeStarted=true;sessionStorage.removeItem(COMPLETION_DRAFT);const url=new URL(location.href);url.searchParams.delete('completion_scan');history.replaceState(null,'',url.href)};
+ let pending;try{pending=JSON.parse(sessionStorage.getItem(COMPLETION_DRAFT)||'null')}catch{consume();return}
+ if(!pending){consume();return}
+ const valid=pending.owner===session.user.id&&pending.attempt===completionOAuthReturn&&Number.isFinite(pending.at)&&Date.now()>=pending.at&&Date.now()-pending.at<=600000;
+ if(!valid){consume();return}
+ let request;try{request=completionRequest(db.batches.find(b=>b.id===pending.batchId));if(request.signature!==pending.signature)throw Error('文件夹名单或保存地址已变化，请重新点击“刷新完成进度”')}catch(error){consume();msg(error.message);return}
+ if(!driveAccess||driveAccess.owner!==session.user.id){consume();msg('Drive 授权尚未完成，请重新点击“刷新完成进度”');return}
+ if(busy){setTimeout(resumeCompletionScan,200);return}
+ consume();run(()=>refreshCompletion(pending.batchId));
+}
+async function refreshCompletion(batchId,{quiet=false}={}){
+ const batch=db.batches.find(b=>b.id===batchId),owner=session?.user.id,request=completionRequest(batch);
+ if(edit||hasPlanEdits()||hasFolderNameEdit(batchId)||syncingAnalysis){if(quiet)return;throw Error('请先完成当前编辑或需求同步')}
+ if(request.destination.provider==='drive'&&mode!=='cloud')throw Error('请登录正式工作台后读取 Google Drive 图片');
+ if(request.destination.provider==='drive'&&(!driveAccess||driveAccess.owner!==owner)){if(quiet)return;return authorizeCompletionScan(request)}
+ const state=completionStates[batchId]||(completionStates[batchId]={});state.running=true;state.message='正在读取文件保存地址中的图片…';completionAttempts.set(batchId,Date.now());draw();
+ const stillCurrent=()=>{if(owner!==session?.user.id||!['cloud','demo'].includes(mode))throw Error('账号已变化，本次统计未保存');const current=db.batches.find(b=>b.id===batchId);assertCompletionRequest(request,current);return current};
+ try{
+  const onProgress=p=>{stillCurrent();state.message='正在统计完成进度：'+Number(p.files||0)+' 张图片，'+Number(p.folders||0)+' 个目录…';for(const node of document.querySelectorAll('[data-completion-status]'))if(node.dataset.completionStatus===batchId)node.textContent=state.message};
+  let result;
+  if(request.destination.provider==='drive')result=await scanDriveCompletion(request,driveAccess.token,{onProgress});
+  else{
+   if(quiet)return;
+   if(typeof window.showDirectoryPicker!=='function')throw Error('当前浏览器不支持读取本地文件夹，请在 Chrome 中使用，或改填 Google Drive 保存地址');
+   const key=JSON.stringify([owner||'demo',request.destination.key]);let parent=localFolderParents.get(key);
+   if(!parent){parent=await window.showDirectoryPicker({id:'etsy-completion',mode:'read'});if(parent.name!==request.destination.parentName)throw Error('所选目录名称与文件保存地址不一致，请选择“'+request.destination.parentName+'”');localFolderParents.set(key,parent)}
+   result=await scanLocalCompletion(request,parent,{onProgress});
+  }
+  stillCurrent();if(!result?.complete||result.signature!==request.signature)throw Error('完成进度统计不完整，本次未保存');
+  if(mode==='cloud')await loadCloud();const current=stillCurrent();
+  const summary={...current.sourceSummary,completionScan:result};
+  if(mode==='cloud')await apply([{table:'batches',action:'update',row:{id:batchId,source_summary:summary,updated_at:new Date().toISOString()}}]);
+  else{current.sourceSummary=summary;saveDemo()}
+  stillCurrent();state.message='已按文件保存地址更新完成进度';if(!quiet)msg(state.message);
+ }catch(error){
+  if(request.destination.provider==='local'&&error.name==='NotAllowedError')localFolderParents.delete(JSON.stringify([owner||'demo',request.destination.key]));
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){driveAccess=null;state.message='Drive 读取授权已过期，请点击“刷新完成进度”重新授权；保留上次统计'}
+  else state.message=error.name==='AbortError'?'已取消读取，保留上次完成进度':'完成进度未更新：'+(error.message||'请稍后重试')+'；保留上次统计';
+  if(!quiet&&error.name!=='AbortError')throw error;
+ }finally{state.running=false;if(owner===session?.user.id&&mode!=='signedout'){if(!hasPlanEdits()&&!edit)draw();else redrawPlansWhenIdle()}}
+}
+function scheduleCompletionRefresh(){
+ if(completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!driveAccess||driveAccess.owner!==session?.user.id)return;
+ completionScheduled=true;setTimeout(()=>{
+  completionScheduled=false;if(mode!=='cloud'||cloudError||busy||reading||edit||hasPlanEdits()||syncingAnalysis||view!=='dashboard'||document.visibilityState!=='visible')return;
+  const batch=db.batches.find(b=>{if(hasFolderNameEdit(b.id)||completionStates[b.id]?.running||Date.now()-(completionAttempts.get(b.id)||0)<60000)return false;try{return completionRequest(b).destination.provider==='drive'}catch{return false}});
+  if(batch)run(()=>refreshCompletion(batch.id,{quiet:true}));
+ },0);
 }
 
 function batchFields(rec,defaults={}){
@@ -430,6 +497,7 @@ setTimeout(checkBridgeConnection,1000);
 let syncingAnalysis=false;
 async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  if(folderCreating){if(!quiet)msg('正在确认文件夹，请稍后同步需求');return}
+ if(Object.values(completionStates).some(state=>state.running)||quiet&&busy){if(!quiet)msg('正在统计完成进度，请稍后同步需求');return}
  if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
  if(mode!=='cloud'||(!record.doc&&!getImageRequirement(record).url)||record.sourceType==='folder')return;
  if(quiet&&record.sourceSummary?.analysis?.imageBasis==='shared-template'&&lastAnalysisJob?.batchId!==record.id)return;
