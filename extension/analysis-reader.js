@@ -12,7 +12,7 @@
  const messages=marked.length?marked.filter(el=>!marked.some(parent=>parent!==el&&parent.contains?.(el))):semantic;
  const role=el=>explicitRole(el)||inferred.get(el);
  const last=messages.at(-1);if(!last)return {error:'对话内容尚未加载，请打开指定对话后再同步'};if(role(last)!=='assistant')return {pending:true};
- const prior=messages.slice(0,-1).reverse().find(el=>role(el)==='user'&&/https:\/\/docs\.google\.com\/document\/d\//.test(el.innerText));
+ const prior=messages.slice(0,-1).reverse().find(el=>role(el)==='user'&&/https:\/\//.test(el.innerText));
  if(!prior)return {error:'找不到最新回复对应的需求链接'};
  if(all('button[data-testid="stop-button"],button[aria-label="停止流式传输"],button[aria-label="Stop streaming"]').some(el=>el.getClientRects().length&&!el.hidden))return {pending:true};
  const tables=[...last.querySelectorAll('table')].slice(0,30).map(table=>{
@@ -33,5 +33,8 @@
   const rows=[...table.querySelectorAll('tr')],links=[];
   return {heading:headings.at(-1)?.innerText||'',rows:rows.map((row,r)=>[...row.querySelectorAll('th,td')].map((cell,c)=>{for(const a of cell.querySelectorAll('a[href]'))links.push({row:r,column:c,url:a.href});return cell.innerText.slice(0,500)})),links};
  }));
- return {pending:false,latestTables:tables,latestText:last.innerText.slice(0,50000),title:last.querySelector('h1,h2,h3')?.innerText||'',text:related.map(el=>el.innerText).join('\n').slice(-50000),userLinks,tables:[...earlier,...tables].slice(-40)};
+ const blocks=[...new Set([...last.querySelectorAll('pre code,pre')].map(el=>el.innerText||el.textContent||'').filter(text=>/"schema"\s*:\s*"etsy-demands-v1"/.test(text)))];
+ if(blocks.length>1)return {error:'最新回复包含多个需求结果，请只保留一个最终结果后同步'};
+ const latestJson=blocks[0]||'';
+ return {pending:false,latestJson,latestTables:tables,latestText:last.innerText.slice(0,50000),title:last.querySelector('h1,h2,h3')?.innerText||'',text:related.map(el=>el.innerText).join('\n').slice(-50000),userLinks,tables:[...earlier,...tables].slice(-40)};
 })();

@@ -1,3 +1,4 @@
+import {parseDemandAnalysis,getImageRequirement} from './demand-model.js';
 import {saveFolderPlanCount} from './folder-plans.js';
 import {renameFolder} from './folder-names.js';
 import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
@@ -69,6 +70,7 @@ async function apply(operations){
  try{await loadCloud()}catch(e){cloudError=true;draw();throw Error('写入已成功，但读取最新数据失败。请刷新，不要重复提交。')}
 }
 async function persist(kind,r,isEdit){
+ if(kind==='batch'&&'imageKind' in r){r.imageRequirement={kind:r.imageKind,url:r.imageKind==='none'?'':String(r.imageUrl||'').trim()};delete r.imageKind;delete r.imageUrl;}
  validate(kind,r);
  if(kind==='batch'&&!isEdit&&r.sourceType==='folder'){
   if(!$('#folderConfirmed')?.checked)throw Error('请先核对分类数量并勾选确认');
@@ -76,7 +78,7 @@ async function persist(kind,r,isEdit){
   if(mode==='cloud')await apply(result.ops);else{const imported=emptyTables();for(const op of result.ops)imported[op.table].push(op.row);const data=toDb(imported);for(const k of ['batches','products','tasks','images'])db[k].push(...data[k]);saveDemo()}
   sourceScan=null;sessionStorage.removeItem(SOURCE_DRAFT);return;
  }
- if(kind==='batch'&&(r.sourceType||'document')==='document'&&r.doc)analysisPrompt(r.doc);
+ if(kind==='batch'&&(r.sourceType||'document')==='document'&&(r.doc||getImageRequirement(r).url))analysisPrompt(r.doc,{imageRequirement:getImageRequirement(r),saveAddress:r.saveAddress});
  if(kind==='image'&&r.task&&!db.tasks.some(t=>t.id===r.task&&t.product===r.product))throw Error('图片任务必须属于同一产品');
  if(mode==='demo'){
   const col=Object.keys(kindFor).find(k=>kindFor[k]===kind),index=db[col].findIndex(x=>x.id===r.id);
@@ -91,7 +93,7 @@ async function persist(kind,r,isEdit){
  }
  if(kind==='batch'&&!isEdit)r.name=batchDateName(r.date);
  const row={...toRow(kind,r),updated_at:now};if(isEdit)delete row.created_at;
- if(kind==='batch'&&isEdit){const previous=raw.batches.find(b=>b.id===r.id);if(previous&&(previous.doc_url||'')!==(row.doc_url||'')){row.source_summary={...previous.source_summary,...row.source_summary};delete row.source_summary.analysis;}}
+ if(kind==='batch'&&isEdit){const previous=raw.batches.find(b=>b.id===r.id);if(previous&&((previous.doc_url||'')!==(row.doc_url||'')||JSON.stringify(previous.source_summary?.imageRequirement||{kind:'none',url:''})!==JSON.stringify(r.imageRequirement||{kind:'none',url:''}))){row.source_summary={...previous.source_summary,...row.source_summary};delete row.source_summary.analysis;if(JSON.stringify(previous.source_summary?.imageRequirement||{kind:'none',url:''})!==JSON.stringify(r.imageRequirement||{kind:'none',url:''}))delete row.source_summary.folderPlanOverrides;}}
  ops.push({table:tableFor[kind],action:isEdit?'update':'insert',row});
  await apply(ops);
 }
@@ -218,6 +220,15 @@ landing();
 client.auth.getSession().then(({data,error})=>{if(error){mode='signedout';landing('登录状态检查失败，请重试。');msg(error.message)}else setSession(data.session)}).catch(()=>{mode='signedout';landing('连接失败，请检查网络后重试。')});
 
 function batchFields(rec,defaults={}){
+ if(rec?.sourceType==='folder')return legacyBatchFields(rec,defaults);
+ const date=rec?.date||defaults.date||today(),image=getImageRequirement(rec||defaults),kind=image.url?image.kind:'none';
+ return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date,true)+'<input type="hidden" id="field-sourceType" name="sourceType" value="document">'+
+ '<div class="field full"><h3>1. 文件夹需求</h3><p class="muted">用于分析需要几个文件夹、每个文件夹叫什么名字。</p></div>'+field('doc','文件夹需求文档链接','url',rec?.doc||defaults.doc||'',true)+
+ '<div class="field full"><h3>2. 图片需求</h3><p class="muted">图片需求文档用于分析要制作哪些图片；图片文件夹链接用于统计已有图片数量。两个需求可以分别提供。</p></div>'+field('imageKind','图片需求来源','select',kind,true,[{value:'none',label:'暂不填写'},{value:'document',label:'图片需求文档'},{value:'folder',label:'图片文件夹链接'}])+field('imageUrl',kind==='folder'?'图片文件夹链接':'图片需求文档链接','url',image.url||'',true)+
+ field('saveAddress','文件保存地址','text',rec?.saveAddress||defaults.saveAddress||'',true)+'<div class="field full muted">填写保存本批次文件的文件夹链接或本地路径。只填写地址不会立即创建或移动文件。</div>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true)+
+ '<div class="field full"><span id="docBridgeInfo" class="notice"></span><p class="muted">保存仅保存资料；点击生产总览的“分析需求”后，将两部分需求一起发送到指定 GPT 对话。</p></div>';
+}
+function legacyBatchFields(rec,defaults={}){
  const date=rec?.date||defaults.date||today(),sourceType=rec?.sourceType||defaults.sourceType||'document';
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date,true)+'<input type="hidden" id="field-sourceType" name="sourceType" value="'+esc(sourceType)+'">'+
  '<div class="field full" data-source="document">'+field('doc','需求文档链接','url',rec?.doc||defaults.doc||'',true)+'<span id="docBridgeInfo" class="notice"></span><span class="muted">保存只保存批次资料。需要开始分析时，点击生产总览中该批次的“分析需求”，再由扩展发送到指定 ChatGPT 对话。</span></div>'+
@@ -225,13 +236,18 @@ function batchFields(rec,defaults={}){
 }
 function setupBatchForm(rec){
  sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;
+ if($('#field-imageKind')){
+  const showImage=()=>{const kind=$('#field-imageKind').value,input=$('#field-imageUrl');input.closest('.field').hidden=kind==='none';input.disabled=kind==='none';input.required=kind!=='none';input.previousElementSibling.textContent=kind==='folder'?'图片文件夹链接':'图片需求文档链接';};
+  $('#field-imageKind').onchange=showImage;showImage();
+  $('#field-date').onchange=()=>{try{$('#field-name').value=batchDateName($('#field-date').value)}catch(e){msg(e.message)}};return;
+ }
  if(rec?.sourceType==='folder')$('#field-folder').readOnly=true;
  $('#field-date').onchange=()=>{try{$('#field-name').value=batchDateName($('#field-date').value)}catch(e){msg(e.message)}};
  function show(){const type=$('#field-sourceType').value;document.querySelectorAll('[data-source]').forEach(el=>{el.hidden=el.dataset.source!==type;el.querySelectorAll('input').forEach(input=>input.disabled=el.hidden)});if(type!=='folder')sourceScan=null;}
  $('#field-sourceType').onchange=()=>{sourceScan=null;$('#scanPreview')?.replaceChildren();show()};show();
  if(!rec){$('#readFolder').onclick=()=>run(readBatchFolder);$('#authorizeDrive').onclick=()=>run(authorizeDrive);$('#field-folder').oninput=()=>{sourceScan=null;$('#scanPreview').replaceChildren();$('#scanState').textContent='链接已更改，请重新统计。'}};
 }
-function batchDraft(){const f=new FormData($('#form'));return Object.fromEntries(['name','date','sourceType','doc','folder','productName','saveAddress','notes'].map(k=>[k,String(f.get(k)||'')]))}
+function batchDraft(){const f=new FormData($('#form'));return Object.fromEntries(['name','date','sourceType','doc','folder','productName','saveAddress','imageKind','imageUrl','notes'].map(k=>[k,String(f.get(k)||'')]))}
 async function authorizeDrive(){
  const draft=batchDraft();driveFolder(draft.folder);if(!session)throw Error('请先登录 Google 账号再授权读取 Drive');
  sessionStorage.setItem(SOURCE_DRAFT,JSON.stringify({owner:session.user.id,draft,at:Date.now()}));
@@ -285,10 +301,10 @@ function analysisPanel(){
 async function handoffDocument(record){
  const panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';msg('正在向指定 ChatGPT 对话发送分析指令…');
  try{
-  const target=chatTarget(analysisTarget()),prompt=analysisPrompt(record.doc);
+  const target=chatTarget(analysisTarget()),prompt=analysisPrompt(record.doc,{imageRequirement:getImageRequirement(record),saveAddress:record.saveAddress});
   $('#analysisMessageText').value=prompt;$('#openAnalysis').href=target;$('#openAnalysis').hidden=false;
   $('#analysisMessage').textContent='文档已保存，正在连接浏览器交接扩展…';
-  const result=await queueAnalysis({batchId:record.id,documentUrl:record.doc,target,onJob:job=>lastAnalysisJob=job});lastAnalysisJob=result.job;
+  const result=await queueAnalysis({batchId:record.id,documentUrl:record.doc,imageRequirement:getImageRequirement(record),saveAddress:record.saveAddress,target,onJob:job=>lastAnalysisJob=job});lastAnalysisJob=result.job;
   if(!lastAnalysisState){panel.hidden=!(!result.available||!result.accepted);if(result.accepted)msg('需求已进入自动发送流程，无需复制或点击发送');}
   if(!lastAnalysisState)$('#analysisMessage').textContent=!result.available?'文档已保存，但未检测到交接扩展，自动发送尚未执行。请安装扩展并刷新工作台，再点批次中的“分析需求”；也可复制指令到指定对话发送。':!result.accepted?'文档已保存，但交接未确认：'+result.error:'扩展已接收，正在打开指定 ChatGPT 对话并尝试发送。';
  }catch(e){panel.hidden=false;$('#analysisMessage').textContent='文档已保存，但未发送分析请求：'+e.message;$('#analysisMessageText').value=record.doc+'\n帮我分析需求';$('#openAnalysis').hidden=true;}
@@ -304,11 +320,11 @@ window.addEventListener('message',event=>{
 
 let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
 function renderBridgeState(){
- const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.1.4'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.2.0'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
  if($('#bridgeState'))$('#bridgeState').textContent=text;
- if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.4，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
+ if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.2.0，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
 }
-async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=5;renderBridgeState()}finally{bridgeProbeRunning=false}}
+async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=6;renderBridgeState()}finally{bridgeProbeRunning=false}}
 $('#checkBridge').onclick=checkBridgeConnection;
 window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);
@@ -316,18 +332,19 @@ setTimeout(checkBridgeConnection,1000);
 let syncingAnalysis=false;
 async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
- if(mode!=='cloud'||!record.doc||record.sourceType==='folder')return;
+ if(mode!=='cloud'||(!record.doc&&!getImageRequirement(record).url)||record.sourceType==='folder')return;
  if(hasPlanEdits()){if(!quiet)msg('请先完成数量编辑，保存后再同步');return}
  syncingAnalysis=true;
- const owner=session?.user.id,documentUrl=record.doc;
+ const owner=session?.user.id,documentUrl=record.doc,imageSource=JSON.stringify(getImageRequirement(record));
  const status=text=>{analysisSyncStates[record.id]=text;for(const el of document.querySelectorAll('[data-sync-status]'))if(el.dataset.syncStatus===record.id)el.textContent=text};
  status(providedPayload?'正在核对粘贴的分类统计…':'正在读取指定对话的最新分析…');
  try{
   const payload=providedPayload||await readLatestAnalysis(analysisTarget());
   if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);status('ChatGPT 仍在分析，正在等待完整回复');msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
-  const summary=parseRequirementPlan(payload,documentUrl);if(providedPayload)summary.source='chatgpt-paste';
+  if(providedPayload&&getImageRequirement(record).url&&!payload.latestJson&&!/etsy-demands-v1/.test(payload.latestText||payload.text||''))throw Error('请粘贴包含两部分来源的完整 etsy-demand 分析结果');
+  const summary=providedPayload&&!payload.latestJson&&!/etsy-demands-v1/.test(payload.latestText||payload.text||'')?parseRequirementPlan(payload,documentUrl):parseDemandAnalysis(payload,record);if(providedPayload)summary.source='chatgpt-paste';
   const current=db.batches.find(b=>b.id===record.id);
-  if(session?.user.id!==owner||!current||current.doc!==documentUrl)throw Error('批次或账号已变化，未同步');
+  if(session?.user.id!==owner||!current||current.doc!==documentUrl||JSON.stringify(getImageRequirement(current))!==imageSource)throw Error('批次或账号已变化，未同步');
   const previous=current.sourceSummary?.analysis;
   const comparable=a=>JSON.stringify(a&&({...a,syncedAt:undefined}));
   if(comparable(previous)===comparable(summary)){status('已是最新需求统计');if(!quiet)msg('已是最新需求统计');return}
@@ -342,12 +359,12 @@ function scheduleAnalysisSync(batchId,attempt=0){setTimeout(async()=>{
  await syncAnalysis(record,{quiet:true});
  if(attempt<11)scheduleAnalysisSync(batchId,attempt+1);
 },15000)}
-setTimeout(()=>{if(mode==='cloud'){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}},3500);
-window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit&&!hasPlanEdits()){const latest=[...db.batches].filter(b=>b.doc&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}});
+setTimeout(()=>{if(mode==='cloud'){const latest=[...db.batches].filter(b=>(b.doc||getImageRequirement(b).url)&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}},3500);
+window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit&&!hasPlanEdits()){const latest=[...db.batches].filter(b=>(b.doc||getImageRequirement(b).url)&&b.sourceType!=='folder').sort((a,b)=>b.date.localeCompare(a.date))[0];if(latest)syncAnalysis(latest,{quiet:true})}});
 
 function openSummaryPaste(record){
  let modal=$('#summaryPaste');if(modal)modal.remove();
  modal=document.createElement('div');modal.id='summaryPaste';modal.className='modal open';
- modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴需求计划</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">仅粘贴依据需求文档提取的计划表：第一列为“文件夹名称”，其余列为各类图片的需求计划；不要粘贴库存数量。</p><label for="summaryPasteText">需求计划表格</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
- document.body.append(modal);$('#cancelSummaryPaste').onclick=()=>modal.remove();$('#saveSummaryPaste').onclick=()=>run(async()=>{if(syncingAnalysis)throw Error('同步仍在进行，请稍后保存');const payload=requirementPlanPayload($('#summaryPasteText').value,record.doc);await syncAnalysis(record,{payload});modal.remove()});$('#summaryPasteText').focus();
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴分析结果</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">粘贴 GPT 最新回复末尾的 etsy-demand JSON 结果，系统会分别核对文件夹需求和图片需求来源。</p><label for="summaryPasteText">分析结果</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
+ document.body.append(modal);$('#cancelSummaryPaste').onclick=()=>modal.remove();$('#saveSummaryPaste').onclick=()=>run(async()=>{if(syncingAnalysis)throw Error('同步仍在进行，请稍后保存');const text=$('#summaryPasteText').value;const payload=/etsy-demands-v1/.test(text)?{latestJson:text,userLinks:[record.doc,getImageRequirement(record).url].filter(Boolean)}:requirementPlanPayload(text,record.doc);await syncAnalysis(record,{payload});modal.remove()});$('#summaryPasteText').focus();
 }
