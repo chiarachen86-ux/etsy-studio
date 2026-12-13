@@ -1,6 +1,8 @@
 import {createDriveFolder,driveCreateScope} from './folder-create.js';
 import {assertFolderCreateRequest,folderCreationRecord,createLocalFolder,matchingFolderAuthorization} from './folder-destination.js';
 import {folderBatchRequest,assertFolderBatchRequest} from './folder-batch.js';
+import {folderDeletionRequest,assertFolderDeletionRequest,finishFolderDeletion,applyFolderDeletions} from './folder-delete.js';
+import {resolveDriveFolderDeletion,trashDriveFolder} from './folder-delete-drive.js';
 import {parseDemandAnalysis,getImageRequirement,applySharedImageTemplate} from './demand-model.js';
 import {saveFolderPlanCount} from './folder-plans.js';
 import {completionRequest,assertCompletionRequest,scanDriveCompletion,scanLocalCompletion} from './completion-progress.js';
@@ -21,14 +23,16 @@ const sample={batches:[{id:"b1",name:"宠物纪念玻璃花盆",doc:"",status:"�
 let db=emptyDb(),raw=emptyTables(),view='dashboard',edit=null,mode='loading',session=null,busy=false,reading=0,cloudError=false,epoch=0;
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),id=uuid;
 let toastTimer,sourceScan=null,driveAccess=null,sourceResumed=false;
-const SOURCE_DRAFT='etsyStudioBatchDraftV1',FOLDER_CREATE_DRAFT='etsyStudioFolderCreateV1',FOLDER_CREATE_RECOVERY='etsyStudioFolderRecoveryV1',COMPLETION_DRAFT='etsyStudioCompletionV1';
+const SOURCE_DRAFT='etsyStudioBatchDraftV1',FOLDER_CREATE_DRAFT='etsyStudioFolderCreateV1',FOLDER_CREATE_RECOVERY='etsyStudioFolderRecoveryV1',COMPLETION_DRAFT='etsyStudioCompletionV1',FOLDER_DELETE_DRAFT='etsyStudioFolderDeleteV1',FOLDER_DELETE_RECOVERY='etsyStudioFolderDeleteRecoveryV1';
 const folderOAuthReturn=new URL(location.href).searchParams.get('folder_create');
 const completionOAuthReturn=new URL(location.href).searchParams.get('completion_scan');
+const folderDeleteOAuthReturn=new URL(location.href).searchParams.get('folder_delete');
 const localFolderParents=new Map();let folderCreating=false,folderResumeStarted=false;
 const folderCreationStates={};
 const completionStates={},completionAttempts=new Map();let completionResumeStarted=false,completionScheduled=false;
 const analysisSyncStates={};
 const originalGenerationStates={},originalJobs=new Map();
+const folderDeletionStates={};let folderDeleting=false,folderDeleteResumeStarted=false;
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
 const storage={getItem:key=>sessionStorage.getItem(key),removeItem:key=>sessionStorage.removeItem(key),setItem(key,value){try{const d=JSON.parse(value);delete d.provider_token;delete d.provider_refresh_token;sessionStorage.setItem(key,JSON.stringify(d))}catch{sessionStorage.setItem(key,value)}}};
 const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'pkce',persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
@@ -49,7 +53,7 @@ function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产�
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
 function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
 function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
-function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates,folderCreationStates,completionStates,originalGenerationStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
+function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates,folderCreationStates,completionStates,originalGenerationStates,folderDeletionStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
 function batches(){return head("需求批次","批次操作已移至生产总览，可在那里分析需求、编辑和删除。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td></tr>').join("")+'</tbody></table></div>'}
 function products(){return head("产品管理","产品归属于批次，集中管理设计要求和 Drive 素材。",btn("new-product","＋ 新建产品","primary"))+listToolbar("搜索产品名称或类型")+'<div class="tablewrap"><table><thead><tr><th>产品名称</th><th>批次</th><th>类型</th><th>任务数</th><th>Drive 文件夹</th><th>操作</th></tr></thead><tbody>'+db.products.map(p=>'<tr data-search="'+esc((p.name+" "+p.type).toLowerCase())+'"><td><b>'+esc(p.name)+'</b><br><span class="muted">'+esc(p.notes)+'</span></td><td>'+esc(bname(p.batch))+'</td><td>'+esc(p.type)+'</td><td>'+db.tasks.filter(t=>t.product===p.id).length+' 类</td><td>'+(safeUrl(p.folder)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(p.folder))+'">打开 Drive ↗</a>':'—')+'</td><td><button class="link" data-action="add-task" data-id="'+esc(p.id)+'">加任务</button> <button class="link" data-action="edit-product" data-id="'+esc(p.id)+'">编辑</button> <button class="link" data-action="del" data-kind="products" data-id="'+esc(p.id)+'">删除</button></td></tr>').join("")+'</tbody></table></div>'}
@@ -150,7 +154,7 @@ $('#authButton').onclick=()=>run(async()=>{
  if(!session)return login();
  if(!confirm('退出当前账号？云端记录会保留。'))return;
  const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;
- ++epoch;session=null;driveAccess=null;sessionStorage.removeItem(SOURCE_DRAFT);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);sessionStorage.removeItem(COMPLETION_DRAFT);localFolderParents.clear();raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
+ ++epoch;session=null;driveAccess=null;sessionStorage.removeItem(SOURCE_DRAFT);sessionStorage.removeItem(FOLDER_CREATE_DRAFT);sessionStorage.removeItem(COMPLETION_DRAFT);sessionStorage.removeItem(FOLDER_DELETE_DRAFT);localFolderParents.clear();raw=emptyTables();db=emptyDb();mode='signedout';$('#modal').classList.remove('open');draw();
 });
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
@@ -195,6 +199,7 @@ $('#root').onclick=e=>{
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
  if(a==='confirm-create-folders'){const batch=db.batches.find(r=>r.id===i);if(!batch)return;if(hasFolderNameEdit(i)){msg('请先确认所有文件夹名称修改');return}run(()=>performFolderCreation(folderBatchRequest(batch,session?.user.id)));return}
+ if(a==='delete-folder'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存数量和文件夹名称修改');return}run(()=>prepareFolderDeletion(i,b.dataset.folderKey));return}
  if(a==='scan-completion'){if(hasFolderNameEdit(i)||hasPlanEdits()){msg('请先保存数量和文件夹名称修改');return}run(()=>refreshCompletion(i));return}
  if(['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){if(hasFolderNameEdit(i)||hasPlanEdits()){msg('请先保存数量和文件夹名称修改');return}run(()=>handoffOriginalGeneration(i,a==='generate-originals-pilot'?'pilot':'all',{resume:a==='resume-originals'}));return}
  if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
@@ -243,7 +248,7 @@ async function setSession(next){
  if(next?.provider_token){let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{}driveAccess={token:next.provider_token,owner:next.user.id,createScope:matchingFolderAuthorization(pending,next.user.id,folderOAuthReturn)?pending.scope:undefined};}
  if(driveAccess&&driveAccess.owner!==next?.user.id)driveAccess=null;
  if(next?.user.id===session?.user.id&&mode==='cloud'){session=next;chrome();resumeAuthorizedWork();return}
- for(const key of Object.keys(folderCreationStates))delete folderCreationStates[key];for(const key of Object.keys(completionStates))delete completionStates[key];for(const key of Object.keys(originalGenerationStates))delete originalGenerationStates[key];originalJobs.clear();completionAttempts.clear();localFolderParents.clear();$('#folderAuthorization')?.remove();
+ for(const key of Object.keys(folderCreationStates))delete folderCreationStates[key];for(const key of Object.keys(completionStates))delete completionStates[key];for(const key of Object.keys(originalGenerationStates))delete originalGenerationStates[key];for(const key of Object.keys(folderDeletionStates))delete folderDeletionStates[key];originalJobs.clear();completionAttempts.clear();localFolderParents.clear();$('#folderAuthorization')?.remove();$('#folderDeleteDialog')?.remove();
  const ticket=++authTicket;++epoch;session=next;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open');
  if(!next){mode='signedout';cloudError=false;draw();return}
  mode='cloud';cloudError=true;$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
@@ -279,7 +284,7 @@ function showFolderAuthorization(request,{full=false}={}){
   try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+scope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);throw error}
  });
 }
-function resumeAuthorizedWork(){if(completionOAuthReturn){resumeCompletionScan();return}if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft()}
+function resumeAuthorizedWork(){if(folderDeleteOAuthReturn){resumeFolderDeletion();return}if(completionOAuthReturn){resumeCompletionScan();return}if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft()}
 function resumeFolderCreation(){
  if(folderResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
  let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}
@@ -314,10 +319,11 @@ async function createOneConfirmedFolder(request,job,parent){
 }
 async function performFolderCreation(request){
  if(mode!=='cloud'||!session)throw Error('请先登录正式工作台后确认建文件夹');
+ if(folderDeleting)throw Error('正在同步删除文件夹，请稍后建文件夹');
  if(folderCreating)throw Error('正在处理建夹请求，请稍候');
  if(syncingAnalysis||hasPlanEdits())throw Error('请先等待需求同步或数量保存完成，再确认建文件夹');
  if(hasFolderNameEdit(request.batchId))throw Error('请先确认所有文件夹名称修改');
- currentFolderJob(request);const requests=request.kind==='batch'?request.requests:[request];folderCreating=true;
+ const currentBatch=currentFolderJob(request),requests=request.kind==='batch'?request.requests:[request];if(requests.some(item=>currentBatch.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('有文件夹删除尚未同步完成，请先重试该项删除');folderCreating=true;
  const state=folderCreationStates[request.batchId]={running:true,completed:0,total:requests.length,message:'正在准备创建 '+requests.length+' 个文件夹'};let current,created=0,reused=0;draw();
  try{
   const parent=request.destination.provider==='local'?await selectLocalFolderParent(request):null;
@@ -333,6 +339,89 @@ async function performFolderCreation(request){
   state.message='已完成 '+state.completed+'/'+state.total+' 个文件夹；'+(current?current.name+'：':'')+(error.name==='AbortError'?'已取消目录选择':error.message||'请检查后重试');
   if(error.name==='AbortError'){msg(state.message);return}throw error;
  }finally{folderCreating=false;state.running=false;draw()}
+}
+
+function deletionRecoveryKey(request){return JSON.stringify([request.owner,request.batchId,request.key])}
+function deletionRecovery(request,value){
+ let all={};try{all=JSON.parse(sessionStorage.getItem(FOLDER_DELETE_RECOVERY)||'{}')}catch{}
+ const key=deletionRecoveryKey(request);if(value===null)delete all[key];else if(value)all[key]=value;
+ if(value!==undefined)sessionStorage.setItem(FOLDER_DELETE_RECOVERY,JSON.stringify(all));return all[key];
+}
+function currentDeletion(request){
+ if(mode!=='cloud'||session?.user.id!==request.owner)throw Error('账号已变化，删除已停止');
+ const batch=db.batches.find(b=>b.id===request.batchId);assertFolderDeletionRequest(request,batch,session.user.id);return batch;
+}
+function assertDeleteTarget(request,resolved){
+ if(!resolved||resolved.parentId!==request.destination.parentId||resolved.name!==request.driveName)throw Error('Drive 文件夹名称或保存位置不一致，未删除');
+ if(resolved.id&&(resolved.id===request.destination.parentId||(request.protectedIds||[]).includes(resolved.id)))throw Error('该文件夹是保存根目录或固定模板来源，不能在此删除');
+ if(request.folderId&&resolved.id!==request.folderId)throw Error('Drive 文件夹编号已变化，未删除');
+}
+function deletionGenerationJobs(batch,request){return (batch.sourceSummary.originalGenerationJobs||[]).filter(job=>(job.names||[]).some(name=>[request.name,request.driveName,request.sourceName].includes(name)))}
+function assertNoPendingDeletionGeneration(batch,request){if(deletionGenerationJobs(batch,request).some(job=>['preparing','queued','clicked','uncertain'].includes(job.state)))throw Error('该品种的原图制作指令仍待确认，请先打开制作对话核对后再删除')}
+async function prepareFolderDeletion(batchId,key,{request:saved}={}){
+ if(mode!=='cloud'||!session)throw Error('请先登录正式工作台后同步删除 Drive 文件夹');
+ if(folderCreating||folderDeleting||syncingAnalysis||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running))throw Error('请先等待当前操作完成');
+ await loadCloud();const batch=db.batches.find(b=>b.id===batchId),request=saved||folderDeletionRequest(batch,key,session.user.id);currentDeletion(request);
+ const pendingJobs=deletionGenerationJobs(batch,request);assertNoPendingDeletionGeneration(batch,request);
+ const recovery=deletionRecovery(request)||batch.sourceSummary?.folderDeletionPending?.[key];
+ if(recovery&&(recovery.request.destination.key!==request.destination.key||recovery.request.driveName!==request.driveName||request.folderId&&recovery.resolved?.id!==request.folderId))throw Error('上次删除记录与当前目录不一致，请先核对保存地址和目录编号');
+ let resolved=recovery?.resolved;
+ if(driveAccess?.owner===session.user.id)try{resolved=await resolveDriveFolderDeletion({parentUrl:request.destination.url,folderId:resolved?.id||request.folderId,expectedName:request.driveName,token:driveAccess.token});currentDeletion(request);assertDeleteTarget(request,resolved);if(!resolved.missing&&!resolved.trashed&&!resolved.canTrash)throw Error('当前 Google 账号无权将此文件夹移入回收站，请先在 Drive 中核对权限')}catch(error){
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){driveAccess=null;showFolderDeleteDialog(request,resolved,{auth:'file',message:error.message});return}
+  if(error.code==='TARGET_ACCESS_REQUIRED'){showFolderDeleteDialog(request,resolved,{auth:'full',message:error.message});return}throw error;
+ }
+ showFolderDeleteDialog(request,resolved,{auth:driveAccess?.owner===session.user.id?'':'file',activeGeneration:pendingJobs.some(job=>job.state==='sent')});
+}
+function showFolderDeleteDialog(request,resolved,{auth='',message='',activeGeneration=false}={}){
+ $('#folderDeleteDialog')?.remove();const modal=document.createElement('div');modal.id='folderDeleteDialog';modal.className='modal open';
+ const targetId=resolved?.id||request.folderId,url=/^[A-Za-z0-9_-]+$/.test(targetId||'')?'https://drive.google.com/drive/folders/'+targetId:'',state=folderDeletionStates[request.batchId]||{};
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="folderDeleteTitle"><h2 id="folderDeleteTitle">删除文件夹</h2><p>工作台名称：<strong>'+esc(request.name)+'</strong></p>'+(request.driveName!==request.name?'<p>Drive 名称：<strong>'+esc(request.driveName)+'</strong></p>':'')+(url?'<p><a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">打开要删除的 Drive 文件夹 ↗</a></p>':'')+'<p>确认后，将此文件夹及其中所有内容移入 Google Drive 回收站，并移除工作台中对应的原图和图片需求。可从 Drive 回收站恢复文件。</p>'+(resolved?.missing?'<p class="notice">已核对保存地址下没有同名文件夹，本次只移除工作台中的对应需求。</p>':'')+(activeGeneration?'<p class="notice">该品种有已发送的 GPT 制作任务。删除不会撤回制作指令，请先停止仍在运行的该品种任务。</p>':'')+(auth==='full'?'<p class="notice">当前权限无法处理此目录。继续授权时，Google 会请求访问和管理全部 Drive 文件；本工作台仅对这里确认的文件夹执行移入回收站。</p>':auth?'<p class="muted">需要 Google Drive 文件操作授权。授权返回后会重新核对目录，再由你确认删除。</p>':'')+'<p class="muted" id="folderDeleteMessage" role="status">'+esc(message||state.message||'')+'</p><div class="dialog-foot"><button class="btn" id="cancelFolderDelete">取消</button><button class="btn danger" id="confirmFolderDelete">'+(auth==='full'?'授权完整 Drive 访问':auth?'授权 Google Drive':resolved?.trashed?'同步移除工作台需求':'确认移入回收站')+'</button></div></div>';
+ document.body.append(modal);$('#cancelFolderDelete').onclick=()=>{if(folderDeleting)return;sessionStorage.removeItem(FOLDER_DELETE_DRAFT);modal.remove()};$('#confirmFolderDelete').onclick=()=>run(()=>auth?authorizeFolderDeletion(request,auth):performFolderDeletion(request,resolved,{acknowledgedGeneration:activeGeneration}));
+}
+async function authorizeFolderDeletion(request,scope){
+ currentDeletion(request);const attempt=crypto.randomUUID(),redirect=new URL(siteUrl);redirect.searchParams.set('folder_delete',attempt);
+ sessionStorage.setItem(FOLDER_DELETE_DRAFT,JSON.stringify({...request,scope,attempt,oauthAt:Date.now()}));
+ try{const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope+' '+(scope==='full'?'https://www.googleapis.com/auth/drive':driveCreateScope),queryParams:{include_granted_scopes:'true',login_hint:session.user.email}}});if(error)throw error}catch(error){sessionStorage.removeItem(FOLDER_DELETE_DRAFT);throw error}
+}
+function resumeFolderDeletion(){
+ if(folderDeleteResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
+ let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_DELETE_DRAFT)||'null')}catch{}
+ if(busy){setTimeout(resumeFolderDeletion,200);return}
+ folderDeleteResumeStarted=true;sessionStorage.removeItem(FOLDER_DELETE_DRAFT);const url=new URL(location.href);url.searchParams.delete('folder_delete');history.replaceState(null,'',url.href);
+ if(!matchingFolderAuthorization(pending,session.user.id,folderDeleteOAuthReturn)){if(pending)msg('删除授权请求已失效，请重新点击文件夹旁的删除');return}
+ if(!driveAccess||driveAccess.owner!==session.user.id){msg('Drive 授权尚未完成，请重新点击删除');return}
+ run(()=>prepareFolderDeletion(pending.batchId,pending.key,{request:pending}));
+}
+async function performFolderDeletion(request,resolved,{acknowledgedGeneration=false}={}){
+ if(folderDeleting)throw Error('正在同步删除，请稍候');
+ if(folderCreating||syncingAnalysis||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running)||hasPlanEdits()||hasFolderNameEdit(request.batchId))throw Error('请先等待同步、统计和编辑完成，再确认删除');
+ if(!resolved){showFolderDeleteDialog(request,resolved,{auth:'file'});return}
+ currentDeletion(request);assertDeleteTarget(request,resolved);folderDeleting=true;const state=folderDeletionStates[request.batchId]={running:true,key:request.key,message:'正在核对并同步删除文件夹…'};draw();
+ for(const node of document.querySelectorAll('#folderDeleteDialog button'))node.disabled=true;
+ try{
+  await loadCloud();const batch=currentDeletion(request);assertDeleteTarget(request,resolved);assertNoPendingDeletionGeneration(batch,request);
+  if(resolved.missing){const actual=await resolveDriveFolderDeletion({parentUrl:request.destination.url,expectedName:request.driveName,token:driveAccess?.token});currentDeletion(request);assertDeleteTarget(request,actual);if(!actual.missing){state.message='保存地址中出现了同名文件夹，请核对这个具体目录后重新确认';showFolderDeleteDialog(request,actual,{message:state.message,activeGeneration:deletionGenerationJobs(batch,request).some(job=>job.state==='sent')});return}resolved=actual;}
+  if(!acknowledgedGeneration&&deletionGenerationJobs(batch,request).some(job=>job.state==='sent')){state.message='该品种新增了已发送的制作任务，请先核对后重新确认';showFolderDeleteDialog(request,resolved,{message:state.message,activeGeneration:true});return}
+  const recovery={request,resolved,preparedAt:new Date().toISOString()};deletionRecovery(request,recovery);
+  await apply([{table:'batches',action:'update',row:{id:batch.id,source_summary:{...batch.sourceSummary,folderDeletionPending:{...batch.sourceSummary?.folderDeletionPending,[request.key]:recovery}},updated_at:new Date().toISOString()}}]);
+  assertNoPendingDeletionGeneration(currentDeletion(request),request);
+  const result=resolved.missing?resolved:await trashDriveFolder({parentUrl:request.destination.url,folderId:resolved.id,expectedName:request.driveName,token:driveAccess?.token});
+  assertDeleteTarget(request,result);deletionRecovery(request,{...recovery,resolved:result});
+  await loadCloud();const current=currentDeletion(request),summary=finishFolderDeletion(current.sourceSummary,request,result);
+  await apply([{table:'batches',action:'update',row:{id:current.id,source_summary:summary,updated_at:new Date().toISOString()}}]);
+  deletionRecovery(request,null);sessionStorage.removeItem(FOLDER_DELETE_DRAFT);$('#folderDeleteDialog')?.remove();delete analysisSyncStates[request.batchId];state.message=result.missing?'已移除工作台中的对应文件夹需求':'已同步删除：Drive 文件夹及内容已移入回收站';msg(state.message);
+ }catch(error){
+  state.message=error.message||'删除未完成，请重试核对原目录';
+  // These explicit permission rejections cannot follow a successful PATCH:
+  // the Drive wrapper reports a lost post-write readback as UNCERTAIN instead.
+  if(!resolved.trashed&&['AUTH_REQUIRED','AUTH_EXPIRED','TARGET_ACCESS_REQUIRED','FORBIDDEN'].includes(error.code))try{
+   await loadCloud();const current=currentDeletion(request),pending=current.sourceSummary?.folderDeletionPending?.[request.key];
+   if(pending?.request?.signature===request.signature){const entries={...current.sourceSummary.folderDeletionPending};delete entries[request.key];await apply([{table:'batches',action:'update',row:{id:current.id,source_summary:{...current.sourceSummary,folderDeletionPending:entries},updated_at:new Date().toISOString()}}]);}deletionRecovery(request,null);
+  }catch{state.message+='；工作台删除状态仍待核对，请重试'}
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){driveAccess=null;showFolderDeleteDialog(request,resolved,{auth:'file',message:state.message});return}
+  if(error.code==='TARGET_ACCESS_REQUIRED'){showFolderDeleteDialog(request,resolved,{auth:'full',message:state.message});return}
+  const message=$('#folderDeleteMessage');if(message)message.textContent=state.message+'。重试会核对同一个目录编号，不会删除新的同名目录。';throw error;
+ }finally{folderDeleting=false;state.running=false;for(const node of document.querySelectorAll('#folderDeleteDialog button'))node.disabled=false;if(request.owner===session?.user.id&&!edit&&!hasPlanEdits())draw()}
 }
 
 async function authorizeCompletionScan(request){
@@ -359,6 +448,7 @@ function resumeCompletionScan(){
  consume();run(()=>refreshCompletion(pending.batchId));
 }
 async function refreshCompletion(batchId,{quiet=false}={}){
+ if(folderDeleting){if(quiet)return;throw Error('正在同步删除文件夹，请稍后统计')}
  const batch=db.batches.find(b=>b.id===batchId),owner=session?.user.id,request=completionRequest(batch);
  if(edit||hasPlanEdits()||hasFolderNameEdit(batchId)||syncingAnalysis){if(quiet)return;throw Error('请先完成当前编辑或需求同步')}
  if(request.destination.provider==='drive'&&mode!=='cloud')throw Error('请登录正式工作台后读取 Google Drive 图片');
@@ -408,9 +498,10 @@ async function saveOriginalGenerationJob(batchId,owner,entry){
 }
 async function handoffOriginalGeneration(batchId,scope,{resume=false}={}){
  if(mode!=='cloud'||!session)throw Error('请在正式工作台登录后制作并上传原图');
- if(syncingAnalysis||folderCreating||Object.values(completionStates).some(state=>state.running))throw Error('请先等待当前同步或统计完成');
+ if(syncingAnalysis||folderCreating||folderDeleting||Object.values(completionStates).some(state=>state.running))throw Error('请先等待当前同步或统计完成');
  await loadCloud();
  const owner=session.user.id,batch=db.batches.find(b=>b.id===batchId),request=originalGenerationRequest(batch,{scope});
+ if(request.items.some(item=>batch.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('有文件夹删除尚未同步完成，请先核对后再制作');
  const matching=(batch.sourceSummary.originalGenerationJobs||[]).filter(job=>job.signature===request.signature),pending=matching.find(job=>['preparing','queued','clicked','uncertain'].includes(job.state)||job.state==='sent'&&!resume);
  if(pending)throw Error('这项制作指令已发起但状态待核对，请先打开原图制作对话检查，避免重复发送');
  if(resume&&!matching.some(job=>job.state==='sent'))throw Error('尚无已发送的同一制作任务，请先发起制作');
@@ -421,7 +512,7 @@ async function handoffOriginalGeneration(batchId,scope,{resume=false}={}){
   const result=await queueOriginalGeneration({request,onJob:async job=>{
    assertOriginalGenerationRequest(request,db.batches.find(b=>b.id===batchId));originalJobs.set(job.id,{...job,batchId,owner});jobId=job.id;state.jobId=job.id;
    await saveOriginalGenerationJob(batchId,owner,{id:jobId,signature:request.signature,scope,target:request.target,names:request.items.map(item=>item.name),state:'preparing',createdAt:new Date().toISOString()});
-   if(session?.user.id!==owner)throw Error('账号已变化，未发送制作指令');assertOriginalGenerationRequest(request,db.batches.find(b=>b.id===batchId));
+   if(session?.user.id!==owner)throw Error('账号已变化，未发送制作指令');const current=db.batches.find(b=>b.id===batchId);assertOriginalGenerationRequest(request,current);if(request.items.some(item=>current.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('文件夹正在删除，未发送制作指令');
   }});
   // The handoff helper reports queue receipt separately from actual generation.
   queued=!!result.accepted||state.state==='sent';
@@ -571,6 +662,7 @@ setTimeout(checkBridgeConnection,1000);
 
 let syncingAnalysis=false;
 async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
+ if(folderDeleting){if(!quiet)msg('正在同步删除文件夹，请稍后同步需求');return}
  if(folderCreating){if(!quiet)msg('正在确认文件夹，请稍后同步需求');return}
  if(Object.values(completionStates).some(state=>state.running)||quiet&&busy){if(!quiet)msg('正在统计完成进度，请稍后同步需求');return}
  if(syncingAnalysis){if(!quiet)msg('同步仍在进行，请查看批次下方的同步状态');return}
@@ -589,11 +681,11 @@ async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
   const summary=providedPayload&&!originalSource&&!payload.latestJson&&!/etsy-demands-v1/.test(payload.latestText||payload.text||'')?parseRequirementPlan(payload,documentUrl):parseDemandAnalysis(payload,record);if(providedPayload)summary.source='chatgpt-paste';
   const current=db.batches.find(b=>b.id===record.id);
   if(session?.user.id!==owner||!current||current.doc!==documentUrl||JSON.stringify(getImageRequirement(current))!==imageSource||originalRequirement(current)!==originalSource)throw Error('批次或账号已变化，未同步');
-  const previous=current.sourceSummary?.analysis;
+  const filteredSummary=applyFolderDeletions(summary,current.sourceSummary||{}),previous=current.sourceSummary?.analysis;
   const comparable=a=>JSON.stringify(a&&({...a,syncedAt:undefined}));
-  if(comparable(previous)===comparable(summary)){status('已是最新需求统计');if(!quiet)msg('已是最新需求统计');return}
+  if(comparable(previous)===comparable(filteredSummary)){status('已是最新需求统计');if(!quiet)msg('已是最新需求统计');return}
   status('正在保存最新需求统计到云端…');
-  const {error}=await client.rpc('etsy_apply_changes',{operations:[{table:'batches',action:'update',row:{id:record.id,source_summary:{...current.sourceSummary,analysis:summary},updated_at:new Date().toISOString()}}]}).abortSignal(AbortSignal.timeout(20000));if(error)throw error;
+  const {error}=await client.rpc('etsy_apply_changes',{operations:[{table:'batches',action:'update',row:{id:record.id,source_summary:{...current.sourceSummary,analysis:filteredSummary},updated_at:new Date().toISOString()}}]}).abortSignal(AbortSignal.timeout(20000));if(error)throw error;
   status('已写入，正在读取云端结果…');await loadCloud();status('最新需求统计已同步到云端');
   draw();if(!quiet)msg('最新需求统计已同步到云端');
  }catch(e){status('同步未完成：'+e.message);if(!quiet)throw e}finally{syncingAnalysis=false}
