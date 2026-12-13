@@ -87,3 +87,29 @@ function groupFolders(tables,folders,folderCount,totals){
  if(groups.length===folderCount)for(const type of summaryTypes)if(totals[type].existing===0)for(const g of groups)g.types[type].existing=0;
  return groups;
 }
+
+// Requirement plans deliberately have no fallback to inventory or suggested quotas.
+export function parseRequirementPlan(payload,documentUrl){
+ if(!payload||payload.pending)throw Error('ChatGPT 仍在分析，请稍后同步');
+ const expected=docId(documentUrl);if(!expected||!payload.userLinks?.some(u=>docId(u)===expected))throw Error('最新回复对应的文档与该批次不一致，未覆盖计划');
+ const tables=payload.latestTables||payload.tables||[],text=String(payload.latestText??payload.text??'');
+ const folders=[];const add=(name,url='')=>{name=String(name||'').trim().replace(/^\d+[.、)）]\s*/,'');if(!name)return null;let f=folders.find(f=>url&&f.url===url||f.name===name);if(!f){f={name,url,types:Object.fromEntries(summaryTypes.map(t=>[t,{planned:0}]))};folders.push(f)}else if(url)f.url=url;return f};
+ for(const table of tables){const rows=table.rows||[],heads=rows[0]?.map(clean)||[];const nc=heads.findIndex(h=>/^(文件夹名称|产品品类|品类名称|产品名称)$/.test(h)),uc=heads.findIndex(h=>/文件夹链接|^链接$|^文件夹$/.test(h));if(nc<0||uc<0)continue;for(let r=1;r<rows.length;r++){if(/合计|总计/.test(rows[r][nc]))continue;const link=table.links?.find(l=>l.row===r&&l.column===uc&&/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(l.url));add(rows[r][nc],link?.url||'')}}
+ const matched=new Set();
+ for(const table of tables){const rows=table.rows||[],heads=rows[0]?.map(clean)||[];if(rows.length<2||/建议|推荐|估算/.test(table.heading||''))continue;const tc=heads.findIndex(h=>/统计项目|统计项|图片类型|图片品类|^项目$/.test(h));if(tc<0)continue;
+  const heading=String(table.heading||'').trim(),marker=heading.match(/文件夹\s*[：:]\s*(.+)$/),folder=marker?add(marker[1],table.headingLinks?.find(l=>/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//.test(l.url))?.url||''):folders.find(f=>clean(heading).includes(clean(f.name)));
+  const pc=heads.findIndex(h=>/^(需求计划|需求数量|计划数量)$/.test(h));
+  const columns=folder&&pc>=0?[{c:pc,folder}]:/需求计划|文档需求/.test(heading)?heads.map((h,c)=>({c,folder:c!==tc?folders.find(f=>clean(f.name)===h):null})).filter(x=>x.folder):[];
+  for(const {c,folder:f} of columns){let recognized=false;const values={};for(const row of rows.slice(1)){const type=summaryType(row[tc]);if(!type)continue;const n=count(row[c]);if(n===null&&clean(row[c])!=='未注明'&&clean(row[c])!=='未提供')throw Error('需求计划表中有无效数量，未覆盖计划');values[type]=(values[type]??0)+(n??0);recognized=true}if(recognized){matched.add(f);for(const [type,n] of Object.entries(values))f.types[type].planned=n}}
+ }
+ const totalMatch=text.match(/文件夹(?:总数|数量|数)[：:\s]*(\d+)\s*个?/),declared=totalMatch?Number(totalMatch[1]):null;
+ if(!matched.size){if(declared===0)return {version:3,mode:'document-plan',folderCount:0,folders:[],groups:[],types:Object.fromEntries(summaryTypes.map(t=>[t,{planned:0}])),plannedTotal:0,warnings:[],documentUrl,syncedAt:new Date().toISOString(),source:'chatgpt'};throw Error('最新回复不是逐文件夹的文档需求计划，请点击“分析需求”重新提取；不会把已有文件数用作计划')}
+ if(folders.some(f=>!matched.has(f))||declared!==null&&declared!==folders.length)throw Error('逐文件夹需求计划尚不完整，保留原计划');
+ const types=Object.fromEntries(summaryTypes.map(t=>[t,{planned:folders.reduce((sum,f)=>sum+f.types[t].planned,0)}]));
+ return {version:3,mode:'document-plan',folderCount:folders.length,folders:folders.map(({name,url})=>({name,url})),groups:folders,types,plannedTotal:summaryTypes.reduce((sum,t)=>sum+types[t].planned,0),warnings:[],documentUrl,syncedAt:new Date().toISOString(),source:'chatgpt',replyTitle:String(payload.title||'文档需求计划').slice(0,200)};
+}
+export function requirementPlanPayload(text,documentUrl){
+ const payload=fixedSummaryPayload(text,documentUrl);
+ if(!/^文件夹(?:名称)?[\t|]/.test(String(text).trim().replace(/^\|\s*/,'')))throw Error('请粘贴第一列为文件夹名称的逐文件夹需求计划表');
+ return {...payload,text:'需求计划仅依据需求文档',tables:payload.tables.map(table=>({...table,heading:table.heading.replace('现有图片统计','需求计划')}))};
+}

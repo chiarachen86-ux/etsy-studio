@@ -12,11 +12,11 @@ export async function bridgePing(timeout=700){return (await bridgeInfo(timeout))
 export async function queueAnalysis({batchId,documentUrl,target,onJob}){
  const job={id:crypto.randomUUID(),batchId,documentUrl:new URL(documentUrl).href,target:chatTarget(target),prompt:analysisPrompt(documentUrl)};onJob?.(job);
  const info=await bridgeInfo();if(!info.available)return {available:false,job};
- if(info.promptVersion<PROMPT_VERSION)return {available:true,accepted:false,error:'当前扩展版本为 '+info.version+'，不支持新版分析指令。请重新加载或更新到 1.1.3，然后刷新工作台再重试。',job};
+ if(info.promptVersion<PROMPT_VERSION)return {available:true,accepted:false,error:'当前扩展版本为 '+info.version+'，不支持新版分析指令。请重新加载或更新到 1.1.4，然后刷新工作台再重试。',job};
  return new Promise(resolve=>{const timeout=setTimeout(()=>{cleanup();resolve({available:true,accepted:false,error:'扩展未确认接收。为避免重复发送，请先检查 ChatGPT 对话。',job})},15000);const handler=e=>{if(e.source!==window||e.origin!==location.origin||e.data?.channel!==BRIDGE_CHANNEL||e.data.id!==job.id||e.data.type!=='ACK')return;cleanup();resolve({available:true,accepted:!!e.data.ok,error:e.data.error,job})};function cleanup(){clearTimeout(timeout);window.removeEventListener('message',handler)}window.addEventListener('message',handler);window.postMessage({channel:BRIDGE_CHANNEL,type:'QUEUE',job},location.origin)})
 }
 export async function readLatestAnalysis(target){
- if(!await bridgePing())throw Error('请在安装扩展的 Chrome 中同步需求');
+ const info=await bridgeInfo();if(!info.available)throw Error('请在安装扩展的 Chrome 中同步需求');if(info.promptVersion<PROMPT_VERSION)throw Error('请更新或重新加载扩展到 1.1.4 并刷新工作台，才能同步文档需求计划');
  const id=crypto.randomUUID();
  return new Promise((resolve,reject)=>{
   const timer=setTimeout(()=>{cleanup();reject(Error('读取超时，请重新加载 1.1.0 或更新版本扩展，并刷新工作台'))},12000);

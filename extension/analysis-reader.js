@@ -8,7 +8,7 @@
   const headings=[...last.querySelectorAll('h1,h2,h3,h4')].filter(h=>!!(h.compareDocumentPosition(table)&Node.DOCUMENT_POSITION_FOLLOWING));
   const rows=[...table.querySelectorAll('tr')].slice(0,150),links=[];
   const values=rows.map((row,r)=>[...row.querySelectorAll('th,td')].slice(0,20).map((cell,c)=>{for(const a of cell.querySelectorAll('a[href]'))links.push({row:r,column:c,url:a.href});return cell.innerText.slice(0,500)}));
-  return {heading:headings.at(-1)?.innerText||'',rows:values,links};
+  const heading=headings.at(-1);return {heading:heading?.innerText||'',headingLinks:heading?[...heading.querySelectorAll('a[href]')].map(a=>({url:a.href})):[],rows:values,links};
  });
  const userLinks=[...prior.querySelectorAll('a[href]')].map(a=>a.href);
  // Include plain HTTPS URLs when the composer did not turn them into anchors.
@@ -22,5 +22,5 @@
   const rows=[...table.querySelectorAll('tr')],links=[];
   return {heading:headings.at(-1)?.innerText||'',rows:rows.map((row,r)=>[...row.querySelectorAll('th,td')].map((cell,c)=>{for(const a of cell.querySelectorAll('a[href]'))links.push({row:r,column:c,url:a.href});return cell.innerText.slice(0,500)})),links};
  }));
- return {pending:false,title:last.querySelector('h1,h2,h3')?.innerText||'',text:related.map(el=>el.innerText).join('\n').slice(-50000),userLinks,tables:[...earlier,...tables].slice(-40)};
+ return {pending:false,latestTables:tables,latestText:last.innerText.slice(0,50000),title:last.querySelector('h1,h2,h3')?.innerText||'',text:related.map(el=>el.innerText).join('\n').slice(-50000),userLinks,tables:[...earlier,...tables].slice(-40)};
 })();

@@ -1,5 +1,5 @@
 import {renameFolder} from './folder-names.js';
-import {parseAnalysis,fixedSummaryPayload,summaryTypes} from './analysis-summary.js';
+import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
 import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
@@ -274,11 +274,11 @@ window.addEventListener('message',event=>{
 
 let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
 function renderBridgeState(){
- const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.1.3'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ const text=bridgeConnected===true?(bridgePromptCompatible?'需求分析：扩展已连接':'需求分析未就绪：请更新扩展到 1.1.4'):bridgeConnected===false?'需求分析未就绪：当前网页未连接扩展':'正在检测自动发送…';
  if($('#bridgeState'))$('#bridgeState').textContent=text;
- if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.3，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
+ if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.4，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
 }
-async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=4;renderBridgeState()}finally{bridgeProbeRunning=false}}
+async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=5;renderBridgeState()}finally{bridgeProbeRunning=false}}
 $('#checkBridge').onclick=checkBridgeConnection;
 window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);
@@ -294,7 +294,7 @@ async function syncAnalysis(record,{quiet=false,payload:providedPayload}={}){
  try{
   const payload=providedPayload||await readLatestAnalysis(analysisTarget());
   if(payload.pending&&!quiet){scheduleAnalysisSync(record.id);status('ChatGPT 仍在分析，正在等待完整回复');msg('ChatGPT 仍在分析，接下来会自动重试同步');return}
-  const summary=parseAnalysis(payload,documentUrl);if(providedPayload)summary.source='chatgpt-paste';
+  const summary=parseRequirementPlan(payload,documentUrl);if(providedPayload)summary.source='chatgpt-paste';
   const current=db.batches.find(b=>b.id===record.id);
   if(session?.user.id!==owner||!current||current.doc!==documentUrl)throw Error('批次或账号已变化，未同步');
   const previous=current.sourceSummary?.analysis;
@@ -317,6 +317,6 @@ window.addEventListener('focus',()=>{if(mode==='cloud'&&!busy&&!edit){const late
 function openSummaryPaste(record){
  let modal=$('#summaryPaste');if(modal)modal.remove();
  modal=document.createElement('div');modal.id='summaryPaste';modal.className='modal open';
- modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴 ChatGPT 汇总</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">粘贴完整分类统计表格：可以是汇总表，或第一列为“文件夹名称”、其余列为图片数量的逐文件夹表。</p><label for="summaryPasteText">图片分类统计表格</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
- document.body.append(modal);$('#cancelSummaryPaste').onclick=()=>modal.remove();$('#saveSummaryPaste').onclick=()=>run(async()=>{if(syncingAnalysis)throw Error('同步仍在进行，请稍后保存');const payload=fixedSummaryPayload($('#summaryPasteText').value,record.doc);await syncAnalysis(record,{payload});modal.remove()});$('#summaryPasteText').focus();
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="summaryPasteTitle"><h2 id="summaryPasteTitle">粘贴需求计划</h2><p>保存到批次：'+esc(record.name)+'</p><p class="muted">仅粘贴依据需求文档提取的计划表：第一列为“文件夹名称”，其余列为各类图片的需求计划；不要粘贴库存数量。</p><label for="summaryPasteText">需求计划表格</label><textarea id="summaryPasteText" rows="7" style="width:100%;margin-top:10px"></textarea><div class="dialog-foot"><button class="btn" id="cancelSummaryPaste">取消</button><button class="btn primary" id="saveSummaryPaste">保存统计</button></div></div>';
+ document.body.append(modal);$('#cancelSummaryPaste').onclick=()=>modal.remove();$('#saveSummaryPaste').onclick=()=>run(async()=>{if(syncingAnalysis)throw Error('同步仍在进行，请稍后保存');const payload=requirementPlanPayload($('#summaryPasteText').value,record.doc);await syncAnalysis(record,{payload});modal.remove()});$('#summaryPasteText').focus();
 }
