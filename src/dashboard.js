@@ -1,3 +1,4 @@
+import {folderKey,folderName} from './folder-names.js';
 import {summaryTypes} from './analysis-summary.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const number=n=>Number.isInteger(n)&&n>=0?String(n):'未注明';
@@ -11,11 +12,12 @@ export function overviewPanel(db,statuses={}){
  if(b.doc&&b.sourceType!=='folder')html+='<div class="toolbar"><button class="link" data-action="paste-analysis" data-id="'+esc(b.id)+'">粘贴 ChatGPT 汇总</button></div>';
  if(a){
   html+='<div class="row analysis-meta"><strong>最新需求 · '+number(a.folderCount)+' 个文件夹</strong><span class="muted">同步于 '+esc(new Date(a.syncedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</span></div>';
-  if(a.folders?.length)html+='<div class="folder-links">'+a.folders.map(f=>f.url&&/^https:\/\/drive\.google\.com\//.test(f.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(f.url)+'">'+esc(f.name)+'</a>':'<span>'+esc(f.name)+'</span>').join('')+'</div>';
+  const nameEditor=f=>{const name=folderName(b.sourceSummary,f),key=folderKey(f);return '<span class="folder-name-editor" data-folder-editor data-batch-id="'+esc(b.id)+'" data-folder-key="'+esc(key)+'"><span data-folder-label>'+esc(name)+'</span><input hidden data-folder-input aria-label="修改文件夹名称" maxlength="150" value="'+esc(name)+'"><button class="link" data-action="edit-folder-name">修改</button><button hidden class="btn primary" data-action="confirm-folder-name">确认</button><button hidden class="link" data-action="cancel-folder-name">取消</button></span>'};
+  if(a.folders?.length)html+='<div class="folder-links">'+a.folders.map(f=>nameEditor(f)+(f.url&&/^https:\/\/drive\.google\.com\//.test(f.url)?' <a target="_blank" rel="noopener noreferrer" href="'+esc(f.url)+'">打开 ↗</a>':'')).join('')+'</div>';
   const countTable=(values,folderNumber)=>'<div class="tablewrap"><table class="analysis-counts"><thead><tr><th>统计项目</th><th>需求计划</th><th>已有文件</th></tr></thead><tbody>'+(folderNumber!==undefined?'<tr><td>文件夹数</td><td>—</td><td>'+number(folderNumber)+'</td></tr>':'')+summaryTypes.map(type=>'<tr><td>'+type+'</td><td>'+number(values?.[type]?.planned)+'</td><td>'+number(values?.[type]?.existing)+'</td></tr>').join('')+'</tbody></table></div>';
   html+='<h4>全部文件夹汇总</h4>'+countTable(a.types,a.folderCount);
   const groups=a.groups?.length?a.groups:a.folders?.map(f=>({...f,types:{}}))||[];
-  if(groups.length){html+='<div class="folder-groups">'+groups.map((g,i)=>'<section class="folder-group"><h4>'+(i+1)+'. '+esc(g.name)+'</h4>'+countTable(g.types)+'</section>').join('')+'</div>'}
+  if(groups.length){html+='<div class="folder-groups">'+groups.map((g,i)=>'<section class="folder-group"><h4>'+(i+1)+'. '+nameEditor(g)+'</h4>'+countTable(g.types)+'</section>').join('')+'</div>'}
   else html+='<p class="notice">已识别 '+number(a.folderCount)+' 个文件夹；逐文件夹名称和数量明细待同步。总数不会平均分配到文件夹。</p>';
   html+='<p class="muted">已有文件数量来自 ChatGPT 最新分析，不等同于质检完成。未明确列出的类型显示“未注明”。</p>'+(a.warnings||[]).map(w=>'<p class="notice">'+esc(w)+'</p>').join('');
  }else html+='<p class="muted">尚未同步需求统计。打开指定 ChatGPT 对话后，点击“同步最新需求”。</p>';

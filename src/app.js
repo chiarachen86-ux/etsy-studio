@@ -1,3 +1,4 @@
+import {renameFolder} from './folder-names.js';
 import {parseAnalysis,fixedSummaryPayload} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
 import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,readLatestAnalysis} from './chat-handoff.js';
@@ -130,6 +131,20 @@ $('#root').onclick=e=>{
  const a=b.dataset.action,i=b.dataset.id,col=b.dataset.kind;
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
+ if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
+  const editor=b.closest('[data-folder-editor]');if(!editor)return;
+  const input=editor.querySelector('[data-folder-input]');
+  if(a==='confirm-folder-name'){const batch=db.batches.find(r=>r.id===editor.dataset.batchId);if(batch)run(async()=>{
+   if(syncingAnalysis)throw Error('正在同步需求，请稍后确认名称');
+   const summary=renameFolder(batch.sourceSummary||{},editor.dataset.folderKey,input.value);
+   if(mode==='cloud')await apply([{table:'batches',action:'update',row:{id:batch.id,source_summary:summary,updated_at:new Date().toISOString()}}]);else{batch.sourceSummary=summary;saveDemo()}
+   draw();msg('文件夹名称已确认并保存');
+  });return}
+  const editing=a==='edit-folder-name';input.hidden=!editing;editor.querySelector('[data-folder-label]').hidden=editing;
+  for(const button of editor.querySelectorAll('button'))button.hidden=button.dataset.action==='edit-folder-name'?editing:!editing;
+  if(editing){input.focus();input.select()}else input.value=editor.querySelector('[data-folder-label]').textContent;
+  return;
+ }
  if(a==='save-analysis-target'){run(saveAnalysisTarget);return}
  if(a==='paste-analysis'){const record=db.batches.find(r=>r.id===i);if(record)openSummaryPaste(record);return}
  if(a==='sync-analysis'){const record=db.batches.find(r=>r.id===i);if(record)run(()=>syncAnalysis(record));return}
