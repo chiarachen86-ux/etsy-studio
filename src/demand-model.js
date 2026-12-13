@@ -1,5 +1,6 @@
 import {summaryTypes} from './analysis-summary.js';
 import {makeSharedImageTemplate,sharedTemplateAnalysis} from './shared-image-template.js';
+import {originalRequirement} from './original-requirement.js';
 export {applySharedImageTemplate} from './shared-image-template.js';
 
 const schema='etsy-demands-v1';
@@ -107,10 +108,27 @@ function folderList(value,label,{images=false,basis='none'}={}){
  });
 }
 
+function originalFields(data,source,folders,folderSource){
+ if(!source){
+  if(![undefined,null,''].includes(data.originalSource)||data.originalRequirements!==undefined&&data.originalRequirements!==null&&(!Array.isArray(data.originalRequirements)||data.originalRequirements.length))throw Error('原图需求来源与该批次不一致');
+  return {};
+ }
+ if(!folderSource||!folders.length)throw Error('请先提供完整的文件夹需求清单，再分析原图制作需求');
+ if(typeof data.originalSource!=='string'||originalRequirement({originalRequirement:data.originalSource})!==source)throw Error('原图需求来源与该批次不一致，请重新分析');
+ if(!Array.isArray(data.originalRequirements)||data.originalRequirements.length!==folders.length)throw Error('原图需求须与文件夹清单数量、名称和顺序一致');
+ const entries=data.originalRequirements.map((item,index)=>{
+  if(!isObject(item)||typeof item.name!=='string'||item.name.trim()!==folders[index].name)throw Error('原图需求须与文件夹清单数量、名称和顺序一致');
+  return {name:folders[index].name,count:quantity(item.count,folders[index].name+'的原图需求数量'),notes:note(item.notes,'原图需求说明')};
+ });
+ sum(entries.map(item=>item.count));
+ return {originalSource:source,originalRequirements:entries};
+}
+
 export function parseDemandAnalysis(payload,record={}){
  if(!payload||payload.pending)throw Error('ChatGPT 仍在分析，请等待完整回复后同步');
  if(payload.error)throw Error(String(payload.error));
- const folderSource=String(record.doc||'').trim(),input=getImageRequirement(record);
+ const folderSource=String(record.doc||'').trim(),input=getImageRequirement(record),original=originalRequirement(record);
+ if(original&&!folderSource)throw Error('原图制作需求需要文件夹需求文档作为命名清单');
  if(input.url&&!['document','folder'].includes(input.kind))throw Error('图片需求来源类型无效');
  const kind=input.url?input.kind:'none';
  if(!folderSource&&!input.url)throw Error('请先填写文件夹需求文档或图片需求来源');
@@ -126,11 +144,12 @@ export function parseDemandAnalysis(payload,record={}){
  const folders=folderList(data.folderRequirements,'文件夹需求');
  if(!folderSource&&folders.length)throw Error('未提供文件夹需求文档，不能推定文件夹需求');
  if(own(data,'folderCount')&&quantity(data.folderCount,'文件夹总数')!==folders.length)throw Error('文件夹总数与清单不一致，未同步');
+ const originals=originalFields(data,original,folders,confirmedFolderSource);
  if(basis==='shared-template'){
   if(!Array.isArray(data.imageRequirements)||data.imageRequirements.length)throw Error('共用图片需求只应输出一份模板，图片需求分组清单须为空');
   if(!isObject(data.imageTemplate))throw Error('缺少完整的共用图片需求模板，请重新分析');
   const template=makeSharedImageTemplate(data.imageTemplate.types,{sourceUrl:confirmedImageSource,total:data.imageTemplate.total,otherImageCount:data.imageTemplate.otherImageCount??0});
-  return sharedTemplateAnalysis({folders,folderSource:confirmedFolderSource,documentUrl:confirmedFolderSource,notes:notes(data.notes),warnings:[],source:'chatgpt',syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'共用图片需求模板分析').slice(0,200)},template);
+  return sharedTemplateAnalysis({folders,...originals,folderSource:confirmedFolderSource,documentUrl:confirmedFolderSource,notes:notes(data.notes),warnings:[],source:'chatgpt',syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'共用图片需求模板分析').slice(0,200)},template);
  }
  const groups=folderList(data.imageRequirements,'图片需求',{images:true,basis});
  if(kind==='none'&&groups.length)throw Error('未提供图片需求来源，不能推定图片数量');
@@ -138,5 +157,5 @@ export function parseDemandAnalysis(payload,record={}){
  const types=Object.fromEntries(summaryTypes.map(type=>[type,{[channel]:sum(groups.map(group=>group.types[type][channel]))}]));
  const total=sum(groups.map(group=>group[channel==='planned'?'plannedTotal':'existingTotal']));
  const extra=kind==='folder'?sum(groups.map(group=>group.otherImageCount)):0;
- return {version:4,mode:'separated-demands',folderCount:folders.length,folders,groups,imageBasis:basis,folderSource:confirmedFolderSource,imageSource:{kind,url:confirmedImageSource},documentUrl:confirmedFolderSource,types,plannedTotal:basis==='document-plan'?total:0,existingTotal:basis==='folder-count'?total:0,otherImageCount:extra,notes:notes(data.notes),warnings:[],source:'chatgpt',syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'文件夹需求与图片需求分析').slice(0,200)};
+ return {version:4,mode:'separated-demands',folderCount:folders.length,folders,groups,...originals,imageBasis:basis,folderSource:confirmedFolderSource,imageSource:{kind,url:confirmedImageSource},documentUrl:confirmedFolderSource,types,plannedTotal:basis==='document-plan'?total:0,existingTotal:basis==='folder-count'?total:0,otherImageCount:extra,notes:notes(data.notes),warnings:[],source:'chatgpt',syncedAt:new Date().toISOString(),replyTitle:String(payload.title||'文件夹需求与图片需求分析').slice(0,200)};
 }

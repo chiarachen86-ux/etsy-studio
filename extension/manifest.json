@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Etsy Studio · 需求分析交接",
-  "version": "1.3.0",
-  "description": "将工作台保存的需求文档链接发送到你配置的 ChatGPT 既有对话。",
+  "version": "1.5.0",
+  "description": "将工作台保存的需求分析和固定模板原图制作任务发送到本人配置的 ChatGPT 既有对话。",
   "permissions": ["storage", "scripting"],
   "host_permissions": ["https://chiarachen86-ux.github.io/*", "https://chatgpt.com/*"],
   "background": {"service_worker": "background.js", "type": "module"},

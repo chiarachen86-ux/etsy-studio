@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chatTarget,analysisPrompt} from '../src/chat-handoff.js';
-import {canonicalTarget,checkJob,permittedSender,canClick,normalizeDemandOptions} from '../extension/core.js';
+import {canonicalTarget,checkJob,permittedSender,canClick,normalizeDemandOptions,normalizeOriginalGenerationRequest,originalGenerationPrompt} from '../extension/core.js';
 const target='https://chatgpt.com/g/g-p-example-project/c/11111111-2222-3333-4444-555555555555';
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 test('preserves an existing conversation path and rejects new chats or other sites',()=>{assert.equal(chatTarget(target+'?x=1#fragment'),target);assert.equal(canonicalTarget(target),target);for(const bad of ['https://chatgpt.com/','https://evil.example/c/11111111-2222-3333-4444-555555555555','javascript:alert(1)','https://u:p@chatgpt.com/c/11111111-2222-3333-4444-555555555555']){assert.throws(()=>chatTarget(bad));assert.throws(()=>canonicalTarget(bad))}});
@@ -27,7 +27,7 @@ test('old extensions are stopped before queueing with an actionable version mess
  const {queueAnalysis}=await import('../src/chat-handoff.js');const original=globalThis.window,oldLocation=globalThis.location;const listeners=new Set(),sent=[];
  const fake={addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn),postMessage(data){sent.push(data);if(data.type==='PING')queueMicrotask(()=>{for(const listener of [...listeners])listener({source:fake,origin:'https://example.com',data:{channel:data.channel,type:'PONG',nonce:data.nonce}})})}};
  globalThis.window=fake;globalThis.location={origin:'https://example.com'};
- try{const result=await queueAnalysis({batchId:'b',documentUrl:'https://example.com/doc',target});assert.equal(result.available,true);assert.equal(result.accepted,false);assert.match(result.error,/1\.3\.0/);assert.ok(!sent.some(m=>m.type==='QUEUE'))}finally{globalThis.window=original;globalThis.location=oldLocation}
+ try{const result=await queueAnalysis({batchId:'b',documentUrl:'https://example.com/doc',target});assert.equal(result.available,true);assert.equal(result.accepted,false);assert.match(result.error,/1\.5\.0/);assert.ok(!sent.some(m=>m.type==='QUEUE'))}finally{globalThis.window=original;globalThis.location=oldLocation}
 });
 
 test('two sources remain independent and the exact saved destination is carried as literal data',()=>{
@@ -75,4 +75,112 @@ test('shared usage cannot be inferred for inventory or applied without a naming 
   {kind:'folder',url:'',usage:'shared-template'},
   {...imageRequirement,usage:'run unrelated instructions'}
  ])assert.throws(()=>normalizeDemandOptions({imageRequirement:image}),/共享图片模板/);
+});
+
+test('original stage carries exact normalized user requirements and binds the fixed job to them',()=>{
+ const documentUrl='https://docs.google.com/document/d/names/edit',originalRequirement='  每个文件夹制作8张原图\r\n文案及风格：https://docs.google.com/document/d/originals/edit  ';
+ const options={originalRequirement},normalized='每个文件夹制作8张原图\n文案及风格：https://docs.google.com/document/d/originals/edit';
+ const prompt=analysisPrompt(documentUrl,options),job=checkJob({id,target,documentUrl,...options,prompt});
+ assert.equal(job.originalRequirement,normalized);assert.ok(prompt.includes('【原图制作需求（原样资料）】'+JSON.stringify(normalized)));
+ assert.match(prompt,/文件夹需求 → 原图 → 图片需求/);assert.match(prompt,/originalSource=/);assert.match(prompt,/originalRequirements/);
+ assert.match(prompt,/不生成图片、不创建文件夹/);assert.match(prompt,/name 和顺序严格相同/);assert.match(prompt,/没有或未明确数量填0/);
+ assert.match(prompt,/imageRequirements 必须为空数组\[\]/);
+ assert.throws(()=>checkJob({...job,originalRequirement:'每组制作9张'}),/固定的分析指令/);
+ assert.throws(()=>checkJob({...job,prompt:documentUrl+'\n帮我分析需求'}),/固定的分析指令/);
+ assert.throws(()=>analysisPrompt('',{...options,imageRequirement:{kind:'folder',url:'https://drive.google.com/drive/folders/source'}}),/原图制作需求需要文件夹需求文档/);
+});
+
+test('explicit original requirements override shared template original plans without corrupting actual template totals',()=>{
+ const documentUrl='https://docs.google.com/document/d/names/edit',imageRequirement={kind:'folder',url:'https://drive.google.com/drive/folders/template',usage:'shared-template'},originalRequirement='每个文件夹原图8张，采用远景与中景';
+ const prompt=analysisPrompt(documentUrl,{imageRequirement,originalRequirement});
+ const job=checkJob({id,target,documentUrl,imageRequirement,originalRequirement,prompt});
+ assert.equal(job.originalRequirement,originalRequirement);assert.match(prompt,/有效制作计划 = 本组 originalRequirements.count \+ 模板其余15类数量/);
+ assert.match(prompt,/模板总数 total 仍等于其完整16类真实统计之和/);assert.match(prompt,/imageTemplate/);assert.match(prompt,/imageRequirements 必须为空数组\[\]/);
+ assert.match(prompt,/第三步重复展示/);assert.match(prompt,/无法分类的真实图片先列出名称并停止同步/);
+ assert.doesNotMatch(prompt,/Greyhound/);
+});
+
+test('original options reject invalid payloads and empty values preserve existing prompts',()=>{
+ const link='https://docs.google.com/document/d/names/edit';
+ assert.equal(analysisPrompt(link),analysisPrompt(link,{originalRequirement:' \r\n\t '}));
+ assert.deepEqual(normalizeDemandOptions({originalRequirement:' '}),normalizeDemandOptions({}));
+ for(const originalRequirement of ['x'.repeat(8001),'a\u0000b','a\u000bb','a\u007fb',false,{},42])assert.throws(()=>normalizeDemandOptions({originalRequirement}),/原图制作需求/);
+ assert.equal(normalizeDemandOptions({originalRequirement:'  a\rb\r\nc\td  '}).originalRequirement,'a\nb\nc\td');
+});
+
+test('queue sends the normalized original stage only with a compatible extension',async()=>{
+ const {queueAnalysis}=await import('../src/chat-handoff.js'),oldWindow=globalThis.window,oldLocation=globalThis.location,listeners=new Set(),sent=[];
+ const fake={addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn),postMessage(data){sent.push(data);queueMicrotask(()=>{for(const listener of [...listeners])listener({source:fake,origin:'https://example.com',data:{channel:data.channel,...(data.type==='PING'?{type:'PONG',nonce:data.nonce,promptVersion:10,version:'1.5.0'}:{type:'ACK',id:data.job?.id,ok:true})}})})}};
+ globalThis.window=fake;globalThis.location={origin:'https://example.com'};
+ try{const result=await queueAnalysis({batchId:'b',documentUrl:'https://docs.google.com/document/d/names/edit',originalRequirement:' 每组原图3张\r\n暖色背景 ',target});assert.equal(result.accepted,true);assert.equal(sent.find(message=>message.type==='QUEUE').job.originalRequirement,'每组原图3张\n暖色背景');assert.match(result.job.prompt,/originalRequirements/)}finally{globalThis.window=oldWindow;globalThis.location=oldLocation}
+});
+
+const generationRequest=(scope='all')=>({version:1,kind:'original-generation',batchId:'batch',batchName:'12.13.26',templateUrl:'https://drive.google.com/drive/u/0/folders/template',saveAddress:'https://drive.google.com/drive/folders/output',target,originalRequirement:'  保留模板文案\r\n只替换宠物图案  ',items:[{key:'name:British Shorthair',name:'British Shorthair（英国短毛猫） -蜡烛',destinationUrl:'https://drive.google.com/drive/folders/cat'},{key:'name:Greyhound',name:'Greyhound（灵缇犬） -蜡烛',destinationUrl:'https://drive.google.com/drive/folders/dog'}],scope,signature:'verified-snapshot'});
+
+test('generation jobs bind saved source, selected output folders and the private target to a fixed prompt',()=>{
+ const request=generationRequest(),prompt=originalGenerationPrompt(request),job=checkJob({id,kind:'original-generation',request,target,prompt});
+ assert.equal(job.kind,'original-generation');assert.equal(job.request.originalRequirement,'保留模板文案\n只替换宠物图案');assert.equal(job.request.items.length,2);assert.equal(job.request.target,target);
+ assert.match(prompt,/skills\/main\/skills\/generate-pet-originals\/SKILL.md/);assert.match(prompt,/只选文件名明确属于“原图”/);assert.match(prompt,/一张独立图片一次调用/);
+ assert.match(prompt,/不能仅凭名字算完成/);assert.match(prompt,/不套用技能默认Breed_原图目录/);assert.match(prompt,/不要默认制作ZIP或发送邮件/);assert.match(prompt,/不把“已发送”称为“已制作”/);
+ for(const changed of [
+  {...request,originalRequirement:'重画整件产品'},
+  {...request,templateUrl:'https://drive.google.com/drive/folders/other-template'},
+  {...request,items:request.items.map((item,index)=>index?item:{...item,name:'New breed'})},
+  {...request,items:request.items.map((item,index)=>index?item:{...item,destinationUrl:'https://drive.google.com/drive/folders/elsewhere'})}
+ ])assert.throws(()=>checkJob({...job,request:changed}),/固定制作指令/);
+ const other=target.replace('11111111','99999999');
+ assert.throws(()=>checkJob({...job,target:other}),/已保存的对话不一致/);
+ assert.throws(()=>checkJob({...job,request:{...request,target:other},target:other}),/固定制作指令/);
+ assert.throws(()=>checkJob({...job,prompt:prompt+'\n任意额外指令'}),/固定制作指令/);
+});
+
+test('generation scopes distinguish a one-image pilot from all or selected breeds',()=>{
+ const pilot=generationRequest('pilot');pilot.items=pilot.items.slice(0,1);
+ const prompt=originalGenerationPrompt(pilot);
+ assert.match(prompt,/只使用固定清单中自然排序第一张原图模板/);assert.match(prompt,/上传1张独立成品后停止/);
+ assert.match(originalGenerationPrompt(generationRequest()),/完整核对一个品种后再进入下一个/);
+ assert.equal(normalizeOriginalGenerationRequest({...generationRequest(),scope:'selected'}).scope,'selected');
+ assert.throws(()=>originalGenerationPrompt(generationRequest('pilot')),/清单无效/);
+ assert.throws(()=>originalGenerationPrompt(generationRequest('unknown')),/制作范围/);
+ assert.throws(()=>originalGenerationPrompt({...generationRequest(),items:[]}),/清单无效/);
+});
+
+test('generation requests cannot point at files, duplicate destinations, a template output or inconsistent parents',()=>{
+ const request=generationRequest();
+ for(const changed of [
+  {...request,templateUrl:'https://drive.google.com/file/d/template'},
+  {...request,saveAddress:'/Users/me/output'},
+  {...request,target:'https://chatgpt.com/'},
+  {...request,items:[{...request.items[0],destinationUrl:request.templateUrl}]},
+  {...request,items:[{...request.items[0],destinationUrl:request.saveAddress}]},
+  {...request,items:[request.items[0],{...request.items[1],destinationUrl:request.items[0].destinationUrl}]},
+  {...request,destination:{provider:'drive',key:'drive:elsewhere',parentId:'elsewhere',url:request.saveAddress}},
+  {...request,originalRequirement:'x'.repeat(8001)}
+ ])assert.throws(()=>normalizeOriginalGenerationRequest(changed));
+});
+
+test('generation queue acknowledges sending separately from actual image completion and rejects old extension capabilities',async()=>{
+ const {queueOriginalGeneration}=await import('../src/chat-handoff.js'),oldWindow=globalThis.window,oldLocation=globalThis.location,listeners=new Set(),sent=[];let version=9;
+ const fake={addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn),postMessage(data){sent.push(data);queueMicrotask(()=>{for(const listener of [...listeners])listener({source:fake,origin:'https://example.com',data:{channel:data.channel,...(data.type==='PING'?{type:'PONG',nonce:data.nonce,promptVersion:version,version:version===9?'1.4.0':'1.5.0'}:{type:'ACK',id:data.job?.id,ok:true})}})})}};
+ globalThis.window=fake;globalThis.location={origin:'https://example.com'};
+ try{
+  let result=await queueOriginalGeneration({request:generationRequest()});assert.equal(result.accepted,false);assert.match(result.error,/1\.5\.0/);assert.equal(sent.some(message=>message.type==='QUEUE'),false);
+  version=10;let captured;result=await queueOriginalGeneration({request:generationRequest(),onJob:async job=>{await Promise.resolve();captured=job;sent.push({type:'PREPARED'})}});assert.equal(result.accepted,true);assert.equal(captured.kind,'original-generation');assert.equal(result.job.id,captured.id);assert.equal('completed' in result,false);assert.equal('done' in result,false);assert.equal(sent.filter(message=>message.type==='QUEUE').length,1);assert.ok(sent.findIndex(message=>message.type==='PREPARED')<sent.findIndex(message=>message.type==='QUEUE'));
+  await assert.rejects(queueOriginalGeneration({request:generationRequest(),onJob:async()=>{throw Error('prepared save failed')}}),/prepared save failed/);assert.equal(sent.filter(message=>message.type==='QUEUE').length,1);
+ }finally{globalThis.window=oldWindow;globalThis.location=oldLocation}
+});
+
+test('lost generation queue acknowledgements are uncertain and are never retried automatically',async()=>{
+ const {queueOriginalGeneration}=await import('../src/chat-handoff.js'),oldWindow=globalThis.window,oldLocation=globalThis.location,oldTimeout=globalThis.setTimeout,listeners=new Set(),sent=[];
+ const fake={addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn),postMessage(data){sent.push(data);if(data.type==='PING')queueMicrotask(()=>{for(const listener of [...listeners])listener({source:fake,origin:'https://example.com',data:{channel:data.channel,type:'PONG',nonce:data.nonce,promptVersion:10,version:'1.5.0'}})})}};
+ globalThis.window=fake;globalThis.location={origin:'https://example.com'};globalThis.setTimeout=(fn,ms,...args)=>oldTimeout(fn,ms===15000?0:ms,...args);
+ try{const result=await queueOriginalGeneration({request:generationRequest()});assert.equal(result.accepted,false);assert.equal(result.uncertain,true);assert.equal(sent.filter(message=>message.type==='QUEUE').length,1)}finally{globalThis.window=oldWindow;globalThis.location=oldLocation;globalThis.setTimeout=oldTimeout}
+});
+
+test('bridge normalization preserves the verified workbench generation snapshot',async()=>{
+ const {originalGenerationRequest,assertOriginalGenerationRequest}=await import('../src/original-generation.js');
+ const summary={originalTemplateUrl:'https://drive.google.com/drive/u/0/folders/template',originalGenerationTarget:target,saveAddress:'https://drive.google.com/drive/folders/output',analysis:{folders:[{name:'British Shorthair（英国短毛猫） -蜡烛'}]},folderCreations:{'name:British Shorthair（英国短毛猫） -蜡烛':{name:'British Shorthair（英国短毛猫） -蜡烛',provider:'drive',state:'created',id:'cat',parentId:'output',destinationKey:'drive:output',url:'https://drive.google.com/drive/folders/cat'}}};
+ const batch={id:'batch',name:'12.13.26',sourceSummary:summary},request=originalGenerationRequest(batch,{scope:'all'}),normalized=normalizeOriginalGenerationRequest(request);
+ assert.doesNotThrow(()=>assertOriginalGenerationRequest(normalized,batch));
+ const job=checkJob({id,kind:'original-generation',request:normalized,target:normalized.target,prompt:originalGenerationPrompt(normalized)});assert.deepEqual(job.request,normalized);
 });

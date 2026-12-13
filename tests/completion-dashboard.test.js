@@ -18,7 +18,7 @@ function withScan(data){
 
 test('completion table shows unscanned cells and the destination refresh control without inventing zeros',()=>{
  const html=overviewPanel(records());
- assert.equal((html.match(/<th>完成进度<\/th>/g)||[]).length,2);
+ assert.equal((html.match(/<th>完成进度<\/th>/g)||[]).length,4);
  assert.equal((html.match(/>待统计<\/span>/g)||[]).length,32);
  assert.match(html,/data-action="scan-completion" data-id="b"/);
  assert.match(html,/data-completion-status="b"><\/p>/);

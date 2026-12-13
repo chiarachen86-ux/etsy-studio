@@ -1,3 +1,5 @@
+import {originalRequirement} from './original-requirement.js';
+import {canonicalTarget} from '../extension/core.js';
 export const tables = ['profiles','batches','products','task_groups','image_assets','product_assets','qa_reviews','qa_issues','skills','custom_statuses','activity_logs'];
 export const emptyTables = () => Object.fromEntries(tables.map(t=>[t,[]]));
 export const emptyDb = () => ({batches:[],products:[],tasks:[],images:[],qa:[],trash:[]});
@@ -9,6 +11,12 @@ export function safeUrl(value) {
   try { const u=new URL(value); return ['https:','http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; }
 }
 export function validate(kind, r) {
+  if(kind==='batch')originalRequirement(r);
+  if(kind==='batch'){
+    for(const key of ['originalTemplateUrl','originalGenerationTarget'])if(key in r&&(typeof r[key]!=='string'||r[key].length>4096||/[\r\n]/.test(r[key])))throw Error('原图模板或制作对话链接无效');
+    if(r.originalTemplateUrl?.trim()){const u=new URL(r.originalTemplateUrl.trim());if(u.protocol!=='https:'||u.hostname!=='drive.google.com'||u.username||u.password||!/^\/drive\/(?:u\/\d+\/)?folders\/[A-Za-z0-9_-]+\/?$/.test(u.pathname))throw Error('固定原图模板须为 Google Drive 文件夹链接');}
+    if(r.originalGenerationTarget?.trim())canonicalTarget(r.originalGenerationTarget.trim());
+  }
   if(kind==='batch'&&r.imageRequirement){const {kind:source,url,usage}=r.imageRequirement;if(!['none','document','folder'].includes(source))throw Error('请选择图片需求来源');if(source!=='none'&&(!url||!safeUrl(url)))throw Error('请填写完整的图片需求链接');if(usage!==undefined){if(source!=='folder'||usage!=='shared-template')throw Error('图片需求模板模式无效');const parsed=new URL(url);if(parsed.protocol!=='https:'||parsed.hostname!=='drive.google.com'||parsed.username||parsed.password||!/^\/drive\/(?:u\/\d+\/)?folders\/[A-Za-z0-9_-]+\/?$/.test(parsed.pathname))throw Error('共用图片需求模板须为 Google Drive 文件夹链接');}}
   if (['batch','product'].includes(kind) && !r.name?.trim()) throw Error('请填写名称');
   if (kind==='product' && !r.batch) throw Error('请选择所属批次');
@@ -23,7 +31,7 @@ export function validate(kind, r) {
 }
 export function toRow(kind,r) {
   const base={id:r.id};
-  if(kind==='batch') return {...base,...('saveAddress' in r||'imageRequirement' in r?{source_summary:{...r.sourceSummary,...('saveAddress' in r?{saveAddress:r.saveAddress.trim()}:{}),...('imageRequirement' in r?{imageRequirement:r.imageRequirement}:{})}}:{}),name:r.name,doc_url:r.sourceType==='folder'?null:r.doc||null,source_type:r.sourceType||'document',folder_url:r.sourceType==='folder'?r.folder||null:null,status:r.status||'待开始',notes:r.notes||'',...(r.date?{created_at:r.date+'T12:00:00Z'}:{})};
+  if(kind==='batch') return {...base,...('saveAddress' in r||'imageRequirement' in r||'originalRequirement' in r||'originalTemplateUrl' in r||'originalGenerationTarget' in r?{source_summary:{...r.sourceSummary,...('saveAddress' in r?{saveAddress:r.saveAddress.trim()}:{}),...('imageRequirement' in r?{imageRequirement:r.imageRequirement}:{}),...('originalRequirement' in r?{originalRequirement:originalRequirement(r)}:{}),...('originalTemplateUrl' in r?{originalTemplateUrl:r.originalTemplateUrl.trim()}:{}),...('originalGenerationTarget' in r?{originalGenerationTarget:r.originalGenerationTarget.trim()}:{})}}:{}),name:r.name,doc_url:r.sourceType==='folder'?null:r.doc||null,source_type:r.sourceType||'document',folder_url:r.sourceType==='folder'?r.folder||null:null,status:r.status||'待开始',notes:r.notes||'',...(r.date?{created_at:r.date+'T12:00:00Z'}:{})};
   if(kind==='product') return {...base,batch_id:r.batch,name:r.name,product_type:r.type||'',folder_url:r.folder||null,source_url:r.source||null,notes:r.notes||''};
   if(kind==='task') return {...base,product_id:r.product,image_type:r.type,planned_count:r.planned,completed_count:r.done,skill_name:r.skill||'',status:r.status||'待开始',output_folder_url:r.output||null,notes:r.notes||''};
   if(kind==='image') return {...base,product_id:r.product,task_group_id:r.task||null,image_name:r.name,image_type:r.type||'其他',drive_url:r.url||null,status:r.status||'待检查'};
@@ -31,7 +39,7 @@ export function toRow(kind,r) {
   throw Error('未知记录类型');
 }
 export function toUi(kind,r,raw) {
-  if(kind==='batch') return {id:r.id,name:r.name,doc:r.doc_url||'',sourceType:r.source_type||'document',folder:r.folder_url||'',sourceSummary:r.source_summary||{},saveAddress:r.source_summary?.saveAddress||'',imageRequirement:r.source_summary?.imageRequirement||{kind:'none',url:''},status:r.status,date:r.created_at?.slice(0,10)||'',notes:r.notes||''};
+  if(kind==='batch') return {id:r.id,name:r.name,doc:r.doc_url||'',sourceType:r.source_type||'document',folder:r.folder_url||'',sourceSummary:r.source_summary||{},saveAddress:r.source_summary?.saveAddress||'',imageRequirement:r.source_summary?.imageRequirement||{kind:'none',url:''},originalRequirement:r.source_summary?.originalRequirement||'',originalTemplateUrl:r.source_summary?.originalTemplateUrl||'',originalGenerationTarget:r.source_summary?.originalGenerationTarget||'',status:r.status,date:r.created_at?.slice(0,10)||'',notes:r.notes||''};
   if(kind==='product') return {id:r.id,batch:r.batch_id,name:r.name,type:r.product_type||'',folder:r.folder_url||'',source:r.source_url||'',notes:r.notes||''};
   if(kind==='task') return {id:r.id,product:r.product_id,type:r.image_type,planned:r.planned_count,done:r.completed_count||0,status:r.status,skill:r.skill_name||'',output:r.output_folder_url||'',notes:r.notes||''};
   if(kind==='image') return {id:r.id,product:r.product_id,task:r.task_group_id||'',name:r.image_name,type:r.image_type||'其他',url:r.drive_url||'',status:r.status};
