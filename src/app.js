@@ -1,7 +1,7 @@
 import {renameFolder} from './folder-names.js';
 import {parseAnalysis,fixedSummaryPayload} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
-import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,readLatestAnalysis} from './chat-handoff.js';
+import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,shouldAnalyze,queueAnalysis,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
@@ -272,13 +272,13 @@ window.addEventListener('message',event=>{
  if(state==='sent'){msg('需求已自动发送到指定 ChatGPT 对话');scheduleAnalysisSync(lastAnalysisJob.batchId)}else if(problem)msg(text);
 });
 
-let bridgeConnected=null,bridgeProbeRunning=false;
+let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
 function renderBridgeState(){
- const text=bridgeConnected===true?'自动发送：扩展已连接':bridgeConnected===false?'自动发送未就绪：当前网页未连接扩展':'正在检测自动发送…';
+ const text=bridgeConnected===true?(bridgePromptCompatible?'自动发送：扩展已连接':'自动发送未就绪：请更新扩展到 1.1.2'):bridgeConnected===false?'自动发送未就绪：当前网页未连接扩展':'正在检测自动发送…';
  if($('#bridgeState'))$('#bridgeState').textContent=text;
- if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
+ if($('#docBridgeInfo'))$('#docBridgeInfo').textContent=bridgeConnected===true&&!bridgePromptCompatible?'当前扩展不支持新版命名指令，请更新或重新加载到 1.1.2，并刷新工作台。':bridgeConnected===true?'扩展已连接。请确保工作台与目标 ChatGPT 对话在同一个 Chrome 用户配置中。':'当前网页未连接交接扩展。内置浏览器中的工作台无法调用 Chrome 扩展；请在已安装扩展的 Chrome 用户配置中打开工作台。文档仍可保存，但不会自动发送。';
 }
-async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{bridgeConnected=await bridgePing(1200);renderBridgeState()}finally{bridgeProbeRunning=false}}
+async function checkBridgeConnection(){if(bridgeProbeRunning)return;bridgeProbeRunning=true;try{const info=await bridgeInfo(1200);bridgeConnected=info.available;bridgePromptCompatible=info.promptVersion>=3;renderBridgeState()}finally{bridgeProbeRunning=false}}
 $('#checkBridge').onclick=checkBridgeConnection;
 window.addEventListener('focus',checkBridgeConnection);
 setTimeout(checkBridgeConnection,1000);

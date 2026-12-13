@@ -23,3 +23,10 @@ test('redirect to home or login is diagnosed without sending in the wrong conver
  assert.equal(navigationState(target,target),'target');
  assert.equal(navigationState(target.replace('11111111','99999999'),target),'other');
 });
+test('folder naming request calls the remote skill and preserves explicit naming exceptions',()=>{const prompt=analysisPrompt('https://example.com/doc');assert.match(prompt,/调用「新建文件夹」（create-folders）技能/);assert.match(prompt,/skills\/main\/skills\/create-folders\/SKILL.md/);assert.match(prompt,/英文名称（中文名称） -产品名/);assert.match(prompt,/同名复用/);assert.match(prompt,/目标位置/);assert.match(prompt,/原样命名、纯英文/)});
+test('old extensions are stopped before queueing with an actionable version message',async()=>{
+ const {queueAnalysis}=await import('../src/chat-handoff.js');const original=globalThis.window,oldLocation=globalThis.location;const listeners=new Set(),sent=[];
+ const fake={addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn),postMessage(data){sent.push(data);if(data.type==='PING')queueMicrotask(()=>{for(const listener of [...listeners])listener({source:fake,origin:'https://example.com',data:{channel:data.channel,type:'PONG',nonce:data.nonce}})})}};
+ globalThis.window=fake;globalThis.location={origin:'https://example.com'};
+ try{const result=await queueAnalysis({batchId:'b',documentUrl:'https://example.com/doc',target});assert.equal(result.available,true);assert.equal(result.accepted,false);assert.match(result.error,/1\.1\.2/);assert.ok(!sent.some(m=>m.type==='QUEUE'))}finally{globalThis.window=original;globalThis.location=oldLocation}
+});
