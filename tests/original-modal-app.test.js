@@ -53,7 +53,7 @@ function harness({driftAt}={}){
    await onJob(job);calls.sent.push(job);return {accepted:true,job};
   }
  };
- vm.createContext(context);vm.runInContext(section('function originalPanelOwner(){','function redrawPlansWhenIdle(){')+section('async function handoffOriginalGeneration(', 'const originalJobUpdates=new Map();'),context);
+ vm.createContext(context);vm.runInContext(section('function originalPanelOwner(){','function hasImageEdits(){')+section('async function handoffOriginalGeneration(', 'const originalJobUpdates=new Map();'),context);
  return {context,batch,calls,root,modal,buttons};
 }
 

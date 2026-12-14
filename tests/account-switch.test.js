@@ -75,7 +75,7 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
  const context={
   URL,crypto:{randomUUID:()=> 'fresh-account-attempt'},siteUrl:'https://studio.invalid/',
   location:{href:'https://studio.invalid/?switch_account=1&folder_delete=old-operation',origin:'https://studio.invalid'},
-  switchAccountRequested:bootstrap,switchingAccount:bootstrap,authEventVersion:0,authTicket:0,epoch:0,authInitialized:false,originalChatSetup:'',folderChatSetup:'',configureOriginalChat:async()=>{},passwordRecovery:{flowType:'pkce',pending:()=>false,active:()=>false,hasIntent:()=>false,observe(){},finish(){}},
+  switchAccountRequested:bootstrap,switchingAccount:bootstrap,authEventVersion:0,authTicket:0,epoch:0,authInitialized:false,originalChatSetup:'',folderChatSetup:'',configureOriginalChat:async()=>{},configureImageChats:async()=>{},imageChatSetup:{},imageChatSetupOwner:null,activeImagePanel:null,passwordRecovery:{flowType:'pkce',pending:()=>false,active:()=>false,hasIntent:()=>false,observe(){},finish(){}},
   session:null,mode:'loading',db:{batches:[{id:'old-batch'}]},raw:{old:true},edit:null,cloudError:false,
   SOURCE_DRAFT:draftKeys[0],FOLDER_CREATE_DRAFT:draftKeys[1],COMPLETION_DRAFT:draftKeys[2],FOLDER_DELETE_DRAFT:draftKeys[3],
   folderOAuthReturn:'old-operation',folderDeleteOAuthReturn:'old-operation',
@@ -86,8 +86,8 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
   driveResumeWaits:new Map([['delete',{timer:1}]]),authorizedWorkRetry:2,
   clearDriveResumeWait(kind){context.driveResumeWaits.delete(kind)},clearTimeout(){},
   setTimeout(fn){timers.push(fn);return timers.length},
-  localFolderParents:new Map([['old','handle']]),originalJobs:new Map([['old','job']]),completionAttempts:new Map([['old',1]]),
-  folderCreationStates:{old:{}},completionStates:{old:{}},originalGenerationStates:{old:{}},folderDeletionStates:{old:{}},
+  localFolderParents:new Map([['old','handle']]),originalJobs:new Map([['old','job']]),imageJobs:new Map([['old','job']]),completionAttempts:new Map([['old',1]]),
+  folderCreationStates:{old:{}},completionStates:{old:{}},originalGenerationStates:{old:{}},imageGenerationStates:{old:{}},folderDeletionStates:{old:{}},
   $:()=>node,emptyDb:()=>({batches:[]}),emptyTables:()=>({}),draw(){},chrome(){},
   msg:message=>calls.messages.push(message),resumeAuthorizedWork:()=>{calls.resumed++},
   async loadCloud(){calls.loads++},googleAccountLoginOptions,switchGoogleAccount,
@@ -105,7 +105,7 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
   async signInWithOAuth(options){
    calls.order.push('chooser');calls.loginOptions=options;
    assert.equal(context.session,null);assert.equal(context.db.batches.length,0);assert.equal(context.driveAccess,null);
-   assert.equal(context.localFolderParents.size,0);assert.equal(context.driveResumeWaits.size,0);
+   assert.equal(context.localFolderParents.size,0);assert.equal(context.driveResumeWaits.size,0);assert.equal(context.imageJobs.size,0);assert.equal(Object.keys(context.imageGenerationStates).length,0);
    for(const key of draftKeys)assert.equal(values.has(key),false);
    assert.equal(values.get('unrelated-preference'),'keep');return {error:null,data:{url:'https://accounts.invalid/choose'}};
   }

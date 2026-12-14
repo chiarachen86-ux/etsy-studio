@@ -3,7 +3,7 @@
  function post(data){window.postMessage({channel,...data},origin)}
  window.addEventListener('message',async event=>{
   if(event.source!==window||event.origin!==origin||event.data?.channel!==channel)return;
-  if(event.data.type==='PING'){post({type:'PONG',nonce:event.data.nonce,version:chrome.runtime.getManifest().version,promptVersion:12});return}
+  if(event.data.type==='PING'){post({type:'PONG',nonce:event.data.nonce,version:chrome.runtime.getManifest().version,promptVersion:13});return}
   if(event.data.type==='READ_ANALYSIS'){
    try{const result=await chrome.runtime.sendMessage({type:'READ_ANALYSIS',target:event.data.target});post({type:'ANALYSIS_DATA',id:event.data.id,...result})}catch{post({type:'ANALYSIS_DATA',id:event.data.id,ok:false,error:'请在扩展管理页重新加载 Etsy Studio 扩展，再刷新工作台。'})}return;
   }
