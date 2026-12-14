@@ -63,6 +63,7 @@ function chrome(){
  $('#modeBanner').textContent=mode==='cloud'?'云端模式 · 当前账号的数据保存在 Supabase':mode==='demo'?'本地演示 · 数据只保存在本浏览器，不会自动上传':mode==='loading'?'正在连接 Supabase…':'使用邮箱和工作台密码登录，也可选择 Google 登录';
  $('.aside-foot').textContent=(mode==='cloud'?'云端工作台':'Etsy Studio')+' · v'+APP_VERSION;
  $('#appVersion').textContent='工作台 v'+APP_VERSION;$('#updateApp').disabled=busy||reading>0;
+ $('#overviewSettingsButton').hidden=!['cloud','demo'].includes(mode)||cloudError||passwordRecovery.hasIntent();$('#overviewSettingsButton').disabled=busy||reading>0;
  $('#authButton').textContent=session?'退出登录':'账号登录';$('#authButton').disabled=busy||reading>0;
  $('#switchAccount').hidden=!session||passwordRecovery.hasIntent();$('#switchAccount').disabled=busy||reading>0||switchingAccount;
  $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud'||passwordRecovery.hasIntent();$('#refreshCloud').disabled=busy||reading>0;
@@ -77,7 +78,7 @@ function images(){return head('单张图片','记录每张图片的链接和状�
 function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产品"}function bname(bid){return db.batches.find(b=>b.id===bid)?.name||"未关联批次"}function pill(s){let c=s==="已完成"||s==="通过"?"green":["待质检","待上传","待最终复核"].includes(s)?"amber":["返工中","已阻塞","返工"].includes(s)?"red":["制作中","进行中"].includes(s)?"blue":"";return '<span class="pill '+c+'">'+esc(s)+'</span>'}
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
 function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
-function render(){let names={dashboard:"生产总览",batches:"需求批次",products:"产品管理",tasks:"图片任务",qa:"质量检查",images:"单张图片",trash:"回收站",settings:"数据与设置"};$("#crumb").textContent=names[view];document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view===view));$("#root").innerHTML=({dashboard:dash,batches:batches,products:products,tasks:tasks,qa:qa,images:images,trash:trash,settings:settings})[view]();$("#side").classList.remove("open")}
+function render(){view='dashboard';$("#crumb").textContent='生产总览';document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view==='dashboard'));$("#root").innerHTML=dash();$("#side").classList.remove("open")}
 function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates,folderCreationStates,completionStates,originalGenerationStates,folderDeletionStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
 function batches(){return head("需求批次","批次操作已移至生产总览，可在那里分析需求、编辑和删除。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td></tr>').join("")+'</tbody></table></div>'}
@@ -101,8 +102,8 @@ async function loadCloud(){
   raw=next;const loaded=toDb(raw);db={...loaded,batches:hydrateOriginalChat(loaded.batches.map(batch=>applyBatchAddress(batch,batch)),pickFixedOriginalChat(session.user,loaded.batches))};cloudError=false;
   for(const batch of db.batches)for(const job of batch.sourceSummary?.originalGenerationJobs||[])if(job?.id)originalJobs.set(job.id,{...originalJobs.get(job.id),...job,batchId:batch.id,owner});
   // A routine poll must not close navigation, clear search or interrupt a form.
-  if(changed&&!edit&&!hasPlanEdits()&&!hasPasswordEdits()&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
- }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit)draw()}throw e}
+  if(changed&&!edit&&!hasPlanEdits()&&!hasPasswordEdits()&&!$('#overviewSettings')&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
+ }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit&&!$('#overviewSettings'))draw()}throw e}
  finally{reading--;chrome();scheduleCompletionRefresh()}
 }
 async function refreshInBackground(){if(switchingAccount||passwordRecovery.hasIntent()||mode!=='cloud'||busy||reading||edit||hasPlanEdits()||hasPasswordEdits())return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
@@ -254,7 +255,20 @@ $('#updateApp').onclick=()=>{
 $('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;draw();msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
 $('#cancel').onclick=()=>{if(!busy){$('#modal').classList.remove('open');edit=null;sourceScan=null;sessionStorage.removeItem(SOURCE_DRAFT)}};
 $('#menu').onclick=()=>$('#side').classList.toggle('open');
-$('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){if(hasOriginalEdits()){msg('请先保存原图需求，再切换页面');return}view=b.dataset.view;draw()}};
+$('#nav').onclick=e=>{const b=e.target.closest('[data-view="dashboard"]');if(b&&!busy){$('#side').classList.remove('open')}};
+$('#overviewSettingsButton').onclick=()=>{
+ if(busy||reading||edit||hasPlanEdits()||hasPasswordEdits()||document.querySelector('.modal.open')){msg('请先保存当前修改并关闭弹窗，再打开设置');return}
+ if(!['cloud','demo'].includes(mode)||cloudError||passwordRecovery.hasIntent())return;
+ const modal=document.createElement('section');modal.id='overviewSettings';modal.className='modal open';
+ modal.innerHTML='<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="overviewSettingsTitle" style="width:min(1000px,100%)"><div class="row"><h2 id="overviewSettingsTitle">设置</h2><button type="button" class="btn" id="closeOverviewSettings">收起</button></div>'+settings()+'</div>';
+ $('#root').append(modal);$('#closeOverviewSettings').focus();
+ $('#closeOverviewSettings').onclick=()=>{
+  if(busy)return;if(hasPasswordEdits()){msg('请先保存或清空正在填写的密码');return}
+  const target=$('#analysisTarget')?.value.trim(),saved=analysisTarget();let changed=target!==undefined&&target!==saved;
+  if(changed)try{changed=chatTarget(target)!==chatTarget(saved)}catch{}
+  if(changed){msg('请先保存对话设置，再收起');return}modal.remove();draw();$('#overviewSettingsButton').focus();
+ };
+};
 const planSaveQueue=[];let planSaving=false;
 function hasOriginalEdits(){return !!document.querySelector('[data-original-editor][data-original-unsaved="true"]')}
 function hasPlanEdits(ignoreOriginal=false){return planSaving||planSaveQueue.length>0||!!document.querySelector('[data-plan-unsaved="true"]')||document.activeElement?.matches('[data-plan-input]')||!ignoreOriginal&&hasOriginalEdits()}
