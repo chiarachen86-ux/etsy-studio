@@ -16,10 +16,12 @@ import {overviewPanel,originalProductionPanel} from './dashboard.js';
 import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,queueOriginalGeneration,queueFolderGeneration,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
-import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
+import {supabaseUrl,supabaseKey,siteUrl,googleDriveClientId} from './config.js';
 import {APP_VERSION,RELEASE_ID} from './release.js';
 import {checkedRelease,appUpdateUrl} from './app-update.js';
 import {createDriveAuthStorage} from './drive-auth-storage.js';
+import {createDriveReadAccess} from './drive-read-access.js';
+import {loadGoogleIdentity} from './google-identity.js';
 import {driveOAuthResumeState} from './drive-oauth-resume.js';
 import {googleAccountLoginOptions,switchGoogleAccount} from './account-switch.js';
 import {ORIGINAL_CHAT_METADATA_KEY,FOLDER_CHAT_METADATA_KEY,normalizeOriginalChat,pickFixedOriginalChat,hydrateOriginalChat,originalChatFromFragment,folderChatFromFragment} from './original-chat-settings.js';
@@ -54,8 +56,10 @@ let activeOriginalPanel=null;
 const folderDeletionStates={};let folderDeleting=false,folderDeleteResumeStarted=false;
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
 const driveAuth=createDriveAuthStorage(sessionStorage),storage=driveAuth.storage;
+const driveReadAuth=createDriveReadAccess({clientId:googleDriveClientId,loadIdentity:loadGoogleIdentity,getOwner:()=>mode==='cloud'&&!switchingAccount&&!passwordRecovery.hasIntent()?session?.user.id:null});
 function clearDriveAccess(){driveAccess=null;driveAuth.clear()}
 function refreshDriveAccess(owner=session?.user.id){const access=driveAuth.getAccess(owner);driveAccess=access?{...(driveAccess?.owner===owner&&driveAccess.token===access.token?driveAccess:{}),...access}:null;return driveAccess}
+function completionReadAccess(owner=session?.user.id){const read=driveReadAuth.getAccess(owner);return read?{...read,source:'popup'}:null}
 const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:passwordRecovery.flowType,persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
 const passwordMailClient=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'implicit',persistSession:false,autoRefreshToken:false,storageKey:'etsyStudioPasswordMailV1',detectSessionInUrl:false}});
 function saveDemo(){localStorage.setItem(KEY,JSON.stringify(db))}
@@ -220,7 +224,7 @@ async function configureOriginalChat(next,ticket){
 }
 async function clearSignedOutState(){
  passwordRecovery.finish();
- ++authEventVersion;clearDriveAccess();for(const key of [SOURCE_DRAFT,FOLDER_CREATE_DRAFT,COMPLETION_DRAFT,FOLDER_DELETE_DRAFT])sessionStorage.removeItem(key);
+ ++authEventVersion;clearDriveAccess();driveReadAuth.clear();for(const key of [SOURCE_DRAFT,FOLDER_CREATE_DRAFT,COMPLETION_DRAFT,FOLDER_DELETE_DRAFT])sessionStorage.removeItem(key);
  sessionStorage.removeItem('etsyStudioOriginalChatSetupV1');
  for(const kind of [...driveResumeWaits.keys()])clearDriveResumeWait(kind);clearTimeout(authorizedWorkRetry);authorizedWorkRetry=null;
  const url=new URL(location.href);for(const key of ['folder_create','folder_delete','completion_scan','switch_account','account_switch'])url.searchParams.delete(key);history.replaceState(null,'',url.href);
@@ -228,7 +232,7 @@ async function clearSignedOutState(){
 }
 async function switchAccount(){
  if(location.origin!==new URL(siteUrl).origin){msg('请到正式网站切换 Google 账号');return}
- switchingAccount=true;++authEventVersion;++authTicket;++epoch;
+ switchingAccount=true;driveReadAuth.clear();++authEventVersion;++authTicket;++epoch;
  const redirect=new URL(siteUrl),attempt=crypto.randomUUID();redirect.searchParams.set('account_switch',attempt);
  try{await switchGoogleAccount(client.auth,{redirectTo:redirect.href,reset:async()=>{await clearSignedOutState();if(originalChatSetup||folderChatSetup)sessionStorage.setItem(ORIGINAL_CHAT_SETUP,JSON.stringify({target:originalChatSetup,folderTarget:folderChatSetup,attempt,at:Date.now()}))}})}catch(error){switchingAccount=false;draw();throw error}
 }
@@ -400,18 +404,18 @@ async function setSession(next){
  if(passwordRecovery.pending()&&next){landing('密码设置链接尚未通过验证，请重新打开邮件中的链接，或重新发送密码设置邮件。');return}
  if(passwordRecovery.active(next)){
   const same=session?.user.id===next.user.id&&mode==='cloud';if(!same){++authTicket;++epoch;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open')}
-  session=next;mode='cloud';cloudError=false;clearDriveAccess();if(same)chrome();else draw();return;
+  session=next;mode='cloud';cloudError=false;clearDriveAccess();driveReadAuth.clear();if(same)chrome();else draw();return;
  }
- const owner=next?.user.id;if(owner&&session?.user.id&&owner!==session.user.id&&!driveAuth.getAccess(owner))clearDriveAccess();refreshDriveAccess(owner);
+ const owner=next?.user.id;if(owner!==session?.user.id)driveReadAuth.clear();if(owner&&session?.user.id&&owner!==session.user.id&&!driveAuth.getAccess(owner))clearDriveAccess();refreshDriveAccess(owner);
  if(driveAccess)for(const [key,callback] of [[FOLDER_CREATE_DRAFT,folderOAuthReturn],[FOLDER_DELETE_DRAFT,folderDeleteOAuthReturn]]){let pending;try{pending=JSON.parse(sessionStorage.getItem(key)||'null')}catch{}if(matchingFolderAuthorization(pending,owner,callback))driveAccess.createScope=pending.scope;}
  if(next?.user.id===session?.user.id&&mode==='cloud'){session=next;chrome();resumeAuthorizedWork();return}
  for(const key of Object.keys(folderCreationStates))delete folderCreationStates[key];for(const key of Object.keys(completionStates))delete completionStates[key];for(const key of Object.keys(originalGenerationStates))delete originalGenerationStates[key];for(const key of Object.keys(folderDeletionStates))delete folderDeletionStates[key];originalJobs.clear();completionAttempts.clear();localFolderParents.clear();$('#folderAuthorization')?.remove();$('#folderDeleteDialog')?.remove();
  const ticket=++authTicket;++epoch;session=next;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open');
  if(!next){mode='signedout';cloudError=false;draw();return}
- mode='cloud';cloudError=true;$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
+ mode='cloud';cloudError=true;loadGoogleIdentity().catch(()=>{});$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
  try{await configureOriginalChat(next,ticket);if(ticket!==authTicket)return;await loadCloud();if(ticket!==authTicket)return;const {error}=await client.from('profiles').upsert({user_id:next.user.id,display_name:next.user.user_metadata.full_name||'',avatar_url:next.user.user_metadata.avatar_url||'',updated_at:new Date().toISOString()},{onConflict:'user_id'});if(ticket!==authTicket||next.user.id!==session?.user.id)return;if(error)msg('已登录，但个人资料保存失败：'+error.message);resumeAuthorizedWork()}catch(e){if(ticket===authTicket){cloudError=true;draw();msg('云端连接失败：'+e.message)}}
 }
-client.auth.onAuthStateChange((event,next)=>{const version=++authEventVersion;if(switchingAccount&&next)return;passwordRecovery.observe(event,next);if(event==='SIGNED_OUT'||event==='PASSWORD_RECOVERY')clearDriveAccess();else driveAuth.capture(next);setTimeout(()=>{if(version===authEventVersion)setSession(next)},0)});
+client.auth.onAuthStateChange((event,next)=>{const version=++authEventVersion;if(switchingAccount&&next)return;passwordRecovery.observe(event,next);if(event==='SIGNED_OUT'||event==='PASSWORD_RECOVERY'){clearDriveAccess();driveReadAuth.clear()}else driveAuth.capture(next);setTimeout(()=>{if(version===authEventVersion)setSession(next)},0)});
 window.addEventListener('focus',refreshInBackground);
 setInterval(()=>{if(document.visibilityState==='visible')refreshInBackground()},30000);
 landing();
@@ -597,13 +601,15 @@ async function performFolderDeletion(request,resolved){
 async function authorizeCompletionScan(request){
  if(mode!=='cloud'||!session)throw Error('请先登录正式工作台，再读取保存地址中的图片');
  assertCompletionRequest(request,db.batches.find(b=>b.id===request.batchId));
- const attempt=crypto.randomUUID(),redirect=new URL(siteUrl);
- redirect.searchParams.set('completion_scan',attempt);
- sessionStorage.setItem(COMPLETION_DRAFT,JSON.stringify({batchId:request.batchId,signature:request.signature,owner:session.user.id,attempt,at:Date.now()}));
- msg('请授权读取 Google Drive 文件名，返回后会继续统计完成进度');
+ const owner=session.user.id,state=completionStates[request.batchId]||(completionStates[request.batchId]={});
+ clearDriveResumeWait('completion');completionResumeStarted=true;sessionStorage.removeItem(COMPLETION_DRAFT);clearOAuthQuery('completion_scan',completionOAuthReturn);
+ state.message='请在 Google 弹窗中选择能访问图片的账号，授权后自动统计';draw();msg(state.message);
  try{
-  const {error}=await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:redirect.href,scopes:'openid email profile '+driveMetadataScope,queryParams:{include_granted_scopes:'true',login_hint:session.user.email,prompt:'consent'}}});if(error)throw error;
- }catch(error){sessionStorage.removeItem(COMPLETION_DRAFT);throw error}
+  await driveReadAuth.authorize();
+  if(mode!=='cloud'||owner!==session?.user.id||switchingAccount||passwordRecovery.hasIntent())throw Error('工作台账号已变化，请重新点击“刷新完成进度”');
+  assertCompletionRequest(request,db.batches.find(b=>b.id===request.batchId));
+  return await refreshCompletion(request.batchId);
+ }catch(error){if(owner===session?.user.id){state.message='完成进度未更新：'+error.message;draw()}throw error}
 }
 function resumeCompletionScan(){
  if(completionResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
@@ -614,20 +620,21 @@ function resumeCompletionScan(){
  if(state==='waiting'){waitForDriveCredential('completion',resumeCompletionScan,()=>msg('Google 登录已返回，但 Drive 凭证尚未就绪。请点击“刷新完成进度”重新授权；原数据已保留'));return}
  let request;try{request=completionRequest(db.batches.find(b=>b.id===pending.batchId));if(request.signature!==pending.signature)throw Error('文件夹名单或保存地址已变化，请重新点击“刷新完成进度”')}catch(error){consume();msg(error.message);return}
  if(busy){setTimeout(resumeCompletionScan,200);return}
- consume(pending);run(()=>refreshCompletion(pending.batchId));
+ const legacyAccess=refreshDriveAccess();consume(pending);run(()=>refreshCompletion(pending.batchId,{legacyAccess}));
 }
-async function refreshCompletion(batchId,{quiet=false}={}){
+async function refreshCompletion(batchId,{quiet=false,legacyAccess=null}={}){
  if(folderDeleting){if(quiet)return;throw Error('正在同步删除文件夹，请稍后统计')}
  const batch=db.batches.find(b=>b.id===batchId),owner=session?.user.id,request=completionRequest(batch);
  if(edit||hasPlanEdits()||hasFolderNameEdit(batchId)||syncingAnalysis){if(quiet)return;throw Error('请先完成当前编辑或需求同步')}
  if(request.destination.provider==='drive'&&mode!=='cloud')throw Error('请登录正式工作台后读取 Google Drive 图片');
- if(request.destination.provider==='drive'&&(!driveAccess||driveAccess.owner!==owner)){if(quiet)return;return authorizeCompletionScan(request)}
+ const access=request.destination.provider==='drive'?(legacyAccess?.owner===owner?{...legacyAccess,source:'legacy'}:completionReadAccess(owner)):null;
+ if(request.destination.provider==='drive'&&!access){if(quiet)return;return authorizeCompletionScan(request)}
  const state=completionStates[batchId]||(completionStates[batchId]={});state.running=true;state.message='正在读取文件保存地址中的图片…';completionAttempts.set(batchId,Date.now());draw();
  const stillCurrent=()=>{if(owner!==session?.user.id||!['cloud','demo'].includes(mode))throw Error('账号已变化，本次统计未保存');const current=db.batches.find(b=>b.id===batchId);assertCompletionRequest(request,current);return current};
  try{
   const onProgress=p=>{stillCurrent();state.message='正在统计完成进度：'+Number(p.files||0)+' 张图片，'+Number(p.folders||0)+' 个目录…';for(const node of document.querySelectorAll('[data-completion-status]'))if(node.dataset.completionStatus===batchId)node.textContent=state.message};
   let result;
-  if(request.destination.provider==='drive')result=await scanDriveCompletion(request,driveAccess.token,{onProgress});
+  if(request.destination.provider==='drive')result=await scanDriveCompletion(request,access.token,{onProgress});
   else{
    if(quiet)return;
    if(typeof window.showDirectoryPicker!=='function')throw Error('当前浏览器不支持读取本地文件夹，请在 Chrome 中使用，或改填 Google Drive 保存地址');
@@ -643,13 +650,14 @@ async function refreshCompletion(batchId,{quiet=false}={}){
   stillCurrent();state.message='已按文件保存地址更新完成进度';if(!quiet)msg(state.message);
  }catch(error){
   if(request.destination.provider==='local'&&error.name==='NotAllowedError')localFolderParents.delete(JSON.stringify([owner||'demo',request.destination.key]));
-  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){clearDriveAccess();state.message='Drive 读取授权已过期，请点击“刷新完成进度”重新授权；保留上次统计'}
+  if(error.code==='AUTH_REQUIRED'||error.code==='AUTH_EXPIRED'){if(access?.source==='popup')driveReadAuth.clear();else clearDriveAccess();state.message='Drive 读取授权已过期，请点击“刷新完成进度”重新授权；保留上次统计'}
+  else if(error.code==='TARGET_ACCESS_REQUIRED'){if(access?.source==='popup')driveReadAuth.clear();state.message='所选 Google 账号无法读取保存目录，请再次点击“刷新完成进度”选择有权限的账号；保留上次统计'}
   else state.message=error.name==='AbortError'?'已取消读取，保留上次完成进度':'完成进度未更新：'+(error.message||'请稍后重试')+'；保留上次统计';
   if(!quiet&&error.name!=='AbortError')throw error;
  }finally{state.running=false;if(owner===session?.user.id&&mode!=='signedout'){if(!hasPlanEdits()&&!edit)draw();else redrawPlansWhenIdle()}}
 }
 function scheduleCompletionRefresh(){
- if(passwordRecovery.hasIntent()||completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderDeleteOAuthReturn&&!folderDeleteResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!driveAccess||driveAccess.owner!==session?.user.id)return;
+ if(passwordRecovery.hasIntent()||completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderDeleteOAuthReturn&&!folderDeleteResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!completionReadAccess())return;
  completionScheduled=true;setTimeout(()=>{
   completionScheduled=false;if(mode!=='cloud'||cloudError||busy||reading||edit||hasPlanEdits()||syncingAnalysis||view!=='dashboard'||document.visibilityState!=='visible')return;
   const batch=db.batches.find(b=>{if(hasFolderNameEdit(b.id)||completionStates[b.id]?.running||Date.now()-(completionAttempts.get(b.id)||0)<60000)return false;try{return completionRequest(b).destination.provider==='drive'}catch{return false}});

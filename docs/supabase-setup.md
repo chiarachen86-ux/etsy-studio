@@ -8,6 +8,7 @@
 4. Supabase Authentication → Providers → Google 填入 Client ID、Client Secret 并启用。Secret 只保存在平台。
 5. Site URL 和 Redirect URL 均为 `https://chiarachen86-ux.github.io/etsy-studio/`。
 6. 前端使用 `src/config.js` 中的公开连接标识。Google 登录仅申请 `openid email profile`，不申请 Drive 权限。
+7. 完成进度统计使用同一 Web 客户端的 Google Identity Services token popup，JavaScript 来源须为 `https://chiarachen86-ux.github.io`。只申请 `drive.metadata.readonly`，不附加已有权限，不以工作台邮箱限定 Drive 账号。Client ID 是公开标识；Client Secret 不进入前端。
 
 Google 应用仍处于“测试”时，必须在同一 OAuth 客户端所属项目的 Google Auth Platform → 目标对象 → 测试用户中添加要登录的邮箱。403 access_denied 且提示“仅测试人员可以访问”表示测试名单问题，修改工作台密码或刷新网页不能解除；只添加指定测试账号即可，不需要发布应用或接受新账号的 Cloud 服务开通条款。
 
@@ -30,6 +31,8 @@ Google 应用仍处于“测试”时，必须在同一 OAuth 客户端所属项
 启用同一 Google Cloud 项目的 Google Drive API，将登录账号加入 OAuth 测试用户。新增批次选择图片文件夹，点击读取按钮会单独请求 `https://www.googleapis.com/auth/drive.metadata.readonly`。这项权限可以读取 Drive 文件元信息，网站仅扫描用户提供的文件夹。不会请求 Drive 文件写入或图片内容下载权限。
 
 临时 provider access token 只保存在页面内存，不写入数据库、备份或浏览器持久化存储。OAuth 跳转前仅在 sessionStorage 保存表单草稿和所属用户 ID，返回后恢复；跨账号或超时草稿不恢复。
+
+完成进度统计的独立只读凭证与历史 Supabase provider token 分开保管，不通过 Supabase 登录重新取得。首次点击“刷新完成进度”时选择有图片访问权限的 Google 账号，授权后继续扫描原批次；名单、保存地址或工作台账号改变则停止。返回的凭证最多保留 50 分钟，仅在当前页面内存使用，自动统计不会主动弹授权窗。旧版 completion OAuth 回调仅作兼容消费，不作为新统计入口。
 
 ## 需求分析对话设置
 

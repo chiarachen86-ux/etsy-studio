@@ -63,6 +63,7 @@ export async function scanDriveCompletion(request,token,{fetchImpl=fetch,onProgr
    const reasons=(data?.error?.errors||[]).map(error=>error.reason),message=data?.error?.message||'';
    if(response.status===401||reasons.includes('insufficientPermissions')||/insufficient authentication scopes/i.test(message))throw new DriveError('Drive 只读授权已过期或权限不足，请重新授权后统计','AUTH_REQUIRED');
    if(reasons.some(reason=>['accessNotConfigured','SERVICE_DISABLED'].includes(reason)))throw new DriveError('当前 Google Cloud 项目尚未启用 Google Drive API','API_DISABLED');
+   if(response.status===404||response.status===403&&!reasons.some(reason=>['rateLimitExceeded','userRateLimitExceeded','dailyLimitExceeded'].includes(reason)))throw new DriveError('所选 Google 账号无法读取保存目录，请再次点击“刷新完成进度”，选择有访问权限的账号','TARGET_ACCESS_REQUIRED');
    fail('无法完整读取保存地址，请确认当前账号有访问权限；本次进度未更新');
   }
   if(!data||typeof data!=='object')fail('Drive 返回了无效统计结果；本次进度未更新');

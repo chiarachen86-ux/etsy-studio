@@ -63,10 +63,18 @@ test('unreadable children, expired auth, malformed response and read limits cann
  await assert.rejects(scanDriveCompletion(request,'expired',unauthorized),error=>error.code==='AUTH_REQUIRED');
  await assert.rejects(scanDriveCompletion(request,''),error=>error.code==='AUTH_REQUIRED');
  const failure=driveMock({output:[folder('cat','Cat','output')]},u=>u.searchParams.get('q')?.includes("'cat'")?{ok:false,status:403,json:async()=>({error:{message:'forbidden'}})}:null);
- await assert.rejects(scanDriveCompletion(request,'t',failure),/无法完整读取/);
+ await assert.rejects(scanDriveCompletion(request,'t',failure),error=>error.code==='TARGET_ACCESS_REQUIRED');
  const malformed=driveMock({},u=>u.pathname.endsWith('/files')?{ok:true,status:200,json:async()=>({})}:null);
  await assert.rejects(scanDriveCompletion(request,'t',malformed),/不完整/);
  const limit=driveMock({output:[folder('cat','Cat','output')],cat:[image('a','原图1.png','cat')]});await assert.rejects(scanDriveCompletion(request,'t',{...limit,maxFiles:0}),/统计上限/);
+});
+
+test('Drive target access errors request another account, while API configuration and rate limits do not',async()=>{
+ const request=completionRequest(batch(['Cat']));
+ for(const [status,reason,expected] of [[403,'forbidden','TARGET_ACCESS_REQUIRED'],[404,'notFound','TARGET_ACCESS_REQUIRED'],[403,'accessNotConfigured','API_DISABLED'],[403,'SERVICE_DISABLED','API_DISABLED'],[403,'rateLimitExceeded','READ_FAILED'],[403,'userRateLimitExceeded','READ_FAILED'],[403,'dailyLimitExceeded','READ_FAILED'],[429,'rateLimitExceeded','READ_FAILED']]){
+  const response=driveMock({},()=>({ok:false,status,json:async()=>({error:{errors:[{reason}]}})}));
+  await assert.rejects(scanDriveCompletion(request,'t',response),error=>error.code===expected);
+ }
 });
 
 test('request rejects duplicate names and changing snapshot payload fails validation',()=>{

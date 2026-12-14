@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {googleAccountLoginOptions,switchGoogleAccount} from '../src/account-switch.js';
 import {ORIGINAL_CHAT_METADATA_KEY,FOLDER_CHAT_METADATA_KEY,normalizeOriginalChat} from '../src/original-chat-settings.js';
+import {createDriveReadAccess,DRIVE_READ_SCOPE} from '../src/drive-read-access.js';
 
 const redirectTo='https://studio.invalid/?account_switch=one-time-attempt';
 
@@ -65,7 +66,7 @@ function appSection(start,end){
  assert.ok(offset>=0&&finish>offset,'app integration section must exist');return appSource.slice(offset,finish);
 }
 function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
- const calls={order:[],captures:[],messages:[],resumed:0,loads:0},runs=[],timers=[];
+ const calls={order:[],captures:[],messages:[],resumed:0,loads:0,readClears:0,preheats:0,readOptions:[]},runs=[],timers=[];
  const draftKeys=['source-draft','create-draft','completion-draft','delete-draft'];
  const values=new Map([...draftKeys.map(key=>[key,'old-owner-operation']),['unrelated-preference','keep']]);
  const oldSession={user:{id:'old-owner',email:'old-owner@example.invalid',user_metadata:{}}};
@@ -80,7 +81,7 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
   folderOAuthReturn:'old-operation',folderDeleteOAuthReturn:'old-operation',
   sessionStorage:{getItem:key=>values.get(key)??null,removeItem:key=>{calls.order.push('remove:'+key);values.delete(key)}},
   driveAccess:{owner:'old-owner',token:'old-provider-test'},
-  driveAuth:{capture:value=>calls.captures.push(value)},
+  driveAuth:{getAccess:()=>null,capture:value=>calls.captures.push(value)},
   clearDriveAccess(){context.driveAccess=null;calls.order.push('clear-drive')},refreshDriveAccess(){context.driveAccess=null;return null},
   driveResumeWaits:new Map([['delete',{timer:1}]]),authorizedWorkRetry:2,
   clearDriveResumeWait(kind){context.driveResumeWaits.delete(kind)},clearTimeout(){},
@@ -92,6 +93,10 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
   async loadCloud(){calls.loads++},googleAccountLoginOptions,switchGoogleAccount,
   run(fn){const running=Promise.resolve().then(fn);runs.push(running);return running}
  };
+ const oauth2={initTokenClient(options){calls.readOptions.push(options);return {requestAccessToken(){calls.order.push('read-popup')}}}};
+ const readAuth=createDriveReadAccess({clientId:'test-public-client-id',loadIdentity:async()=>oauth2,getOwner:()=>context.mode==='cloud'&&!context.switchingAccount&&!context.passwordRecovery.hasIntent()?context.session?.user.id:null});
+ context.driveReadAuth={...readAuth,clear(){calls.readClears++;calls.order.push('clear-read');readAuth.clear()}};
+ context.loadGoogleIdentity=async()=>{calls.preheats++;return oauth2};
  context.history={replaceState(_state,_title,url){context.location.href=url}};
  context.client={auth:{
   onAuthStateChange(callback){authChanged=callback},
@@ -110,7 +115,9 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
   appSection('async function setSession(next){',"window.addEventListener('focus',refreshInBackground);")+
   (bootstrap?appSection('const initialAuthVersion=authEventVersion;','function currentFolderRequest('):'');
  vm.runInContext(source,context);
- return {context,calls,runs,timers,values,oldSession};
+ async function emitAuth(type,next){authChanged(type,next);while(timers.length)timers.shift()();await new Promise(resolve=>setImmediate(resolve))}
+ async function issueReadToken(){const pending=context.driveReadAuth.authorize();await new Promise(resolve=>setImmediate(resolve));calls.readOptions.at(-1).callback({access_token:'test-read-token',expires_in:3600,scope:DRIVE_READ_SCOPE});return pending}
+ return {context,calls,runs,timers,values,oldSession,emitAuth,issueReadToken};
 }
 
 test('the actual switch-account page entry ignores the restored owner before clearing and choosing again',async()=>{
@@ -119,6 +126,7 @@ test('the actual switch-account page entry ignores the restored owner before cle
  for(const callback of timers)callback();
  assert.equal(calls.loads,0);assert.equal(calls.captures.length,0);assert.equal(context.session,null);
  assert.ok(calls.order.indexOf('signOut')<calls.order.indexOf('remove:source-draft'));
+ assert.ok(calls.order.indexOf('clear-read')<calls.order.indexOf('signOut'));
  assert.equal(calls.order.at(-1),'chooser');
  const redirect=new URL(calls.loginOptions.options.redirectTo);
  assert.equal(redirect.searchParams.get('account_switch'),'fresh-account-attempt');
@@ -132,10 +140,21 @@ test('an old app profile response cannot resume work after account switching inv
  const profile=new Promise(resolve=>{finishProfile=resolve});
  const {context,calls,oldSession}=appHarness({upsert:()=>{profileStarted=true;return profile}});
  const oldLogin=context.setSession(oldSession);await new Promise(resolve=>setImmediate(resolve));assert.equal(profileStarted,true);
+ const pendingRead=context.driveReadAuth.authorize(),cancelledRead=assert.rejects(pendingRead,error=>error.code==='AUTH_STALE');await new Promise(resolve=>setImmediate(resolve));assert.equal(calls.readOptions.length,1);
  await context.switchAccount();
  finishProfile({error:{message:'old-owner-response'}});await oldLogin;
+ await cancelledRead;assert.ok(calls.readClears>0);
+ calls.readOptions[0].callback({access_token:'late-old-owner-read-token',expires_in:3600,scope:DRIVE_READ_SCOPE});
  assert.equal(context.session,null);assert.equal(calls.resumed,0);assert.equal(calls.messages.length,0);
  assert.equal(calls.order.at(-1),'chooser');
+});
+
+test('an ordinary same-owner SDK refresh preserves the independent Drive read authorization',async()=>{
+ const {context,calls,oldSession,emitAuth,issueReadToken}=appHarness();context.session=oldSession;context.mode='cloud';
+ const credential=await issueReadToken(),clears=calls.readClears;
+ await emitAuth('TOKEN_REFRESHED',{...oldSession,access_token:'new-workbench-session-token'});
+ assert.equal(calls.readClears,clears);assert.equal(context.driveReadAuth.getAccess(oldSession.user.id).token,credential.token);
+ assert.equal(calls.readOptions.length,1);assert.equal(calls.loads,0);assert.equal(calls.preheats,0);assert.equal(calls.resumed,1);
 });
 
 const originalChatTarget='https://chatgpt.com/c/11111111-2222-3333-4444-555555555555';
