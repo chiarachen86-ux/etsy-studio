@@ -1,4 +1,4 @@
-import {canonicalTarget,documentPrompt,normalizeSourceUrl,normalizeDemandOptions,normalizeOriginalGenerationRequest,originalGenerationPrompt,PROMPT_VERSION} from '../extension/core.js';
+import {canonicalTarget,documentPrompt,normalizeSourceUrl,normalizeDemandOptions,normalizeOriginalGenerationRequest,originalGenerationPrompt,normalizeFolderGenerationRequest,folderGenerationPrompt,FOLDER_GENERATION_PROMPT_VERSION,PROMPT_VERSION,SHARED_ORIGINAL_PROMPT_VERSION,usesSharedOriginalRoot} from '../extension/core.js';
 export const BRIDGE_CHANNEL='ETSY_CHATGPT_BRIDGE_V1';
 export function chatTarget(value){try{return canonicalTarget(value)}catch{throw Error('请在数据与设置填写 chatgpt.com 已有对话的完整链接')}}
 export function analysisPrompt(link,options={}){
@@ -16,9 +16,14 @@ export async function queueOriginalGeneration({request,onJob}){
  const normalized=normalizeOriginalGenerationRequest(request),job={id:crypto.randomUUID(),kind:'original-generation',request:normalized,target:normalized.target,prompt:originalGenerationPrompt(normalized)};await onJob?.(job);
  return queueBridgeJob(job);
 }
+export async function queueFolderGeneration({request,onJob}){
+ const normalized=normalizeFolderGenerationRequest(request),job={id:crypto.randomUUID(),kind:'folder-generation',batchId:normalized.batchId,request:normalized,target:normalized.target,prompt:folderGenerationPrompt(normalized)};await onJob?.(job);
+ return queueBridgeJob(job);
+}
 async function queueBridgeJob(job){
  const info=await bridgeInfo();if(!info.available)return {available:false,job};
- if(info.promptVersion<PROMPT_VERSION)return {available:true,accepted:false,error:'当前扩展版本为 '+info.version+'，不支持新版交接指令。请重新加载或更新到 1.5.0，然后刷新工作台再重试。',job};
+ const folders=job.kind==='folder-generation',shared=job.kind==='original-generation'&&usesSharedOriginalRoot(job.request),required=folders?FOLDER_GENERATION_PROMPT_VERSION:shared?SHARED_ORIGINAL_PROMPT_VERSION:PROMPT_VERSION;
+ if(info.promptVersion<required)return {available:true,accepted:false,error:'当前扩展版本为 '+info.version+'，不支持'+(folders?'最新名单的文件夹创建':shared?'共用文件夹的原图制作':'新版交接指令')+'。请重新加载或更新到 '+(folders||shared?'1.6.0':'1.5.0')+'，然后刷新工作台再重试。',job};
  return new Promise(resolve=>{const timeout=setTimeout(()=>{cleanup();resolve({available:true,accepted:false,uncertain:true,error:'扩展未确认接收。为避免重复发送，请先检查 ChatGPT 对话。',job})},15000);const handler=e=>{if(e.source!==window||e.origin!==location.origin||e.data?.channel!==BRIDGE_CHANNEL||e.data.id!==job.id||e.data.type!=='ACK')return;cleanup();resolve({available:true,accepted:!!e.data.ok,error:e.data.error,job})};function cleanup(){clearTimeout(timeout);window.removeEventListener('message',handler)}window.addEventListener('message',handler);window.postMessage({channel:BRIDGE_CHANNEL,type:'QUEUE',job},location.origin)})
 }
 export async function readLatestAnalysis(target){

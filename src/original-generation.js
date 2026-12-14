@@ -2,6 +2,7 @@ import {canonicalTarget} from '../extension/core.js';
 import {folderDestination,folderCreationRecord} from './folder-destination.js';
 import {folderKey,folderName} from './folder-names.js';
 import {originalRequirement} from './original-requirement.js';
+import {completionProgress} from './completion-progress.js';
 
 const idPattern=/^[A-Za-z0-9_-]+$/;
 const control=/[\u0000-\u001f\u007f\u2028\u2029]/;
@@ -23,6 +24,23 @@ function driveLink(value,label){
  const canonical=new URL('https://drive.google.com/drive/folders/'+match[1]);
  const resourceKey=url.searchParams.get('resourcekey');if(resourceKey)canonical.searchParams.set('resourcekey',resourceKey);
  return {id:match[1],url:canonical.href};
+}
+
+// Only the app's complete, currently bound Drive scan can supply directories
+// created outside the app. GPT text or a partial per-folder count is not proof.
+function scannedDirectories(batch,folders,parent,template){
+ const scan=batch.sourceSummary?.completionScan,scannedAt=typeof scan?.scannedAt==='string'?Date.parse(scan.scannedAt):NaN;
+ if(!Number.isFinite(scannedAt)||new Date(scannedAt).toISOString()!==scan.scannedAt||scannedAt>Date.now()||!completionProgress(batch))return null;
+ const found=new Map(),ids=new Set();
+ for(const folder of folders){
+  const result=completionProgress(batch,folder.key);if(!result)return null;
+  if(result.missing===true)continue;
+  if(result.missing!==false||result.name!==folder.name||!idPattern.test(result.folderId||''))return null;
+  let child;try{child=driveLink(result.url,'已统计文件夹地址')}catch{return null}
+  if(child.id!==result.folderId||['root','appDataFolder',parent.id,template.id].includes(child.id)||ids.has(child.id))return null;
+  ids.add(child.id);found.set(folder.key,child);
+ }
+ return found;
 }
 
 function masterFolders(batch){
@@ -72,9 +90,15 @@ export function originalGenerationRequest(batch,options={}){
  const address=batch.saveAddress||batch.sourceSummary?.saveAddress||'',destination=folderDestination(address);
  if(destination.provider!=='drive')throw Error('原图自动上传需要 Google Drive 文件保存地址，请先编辑批次');
  const parent=driveLink(destination.url,'文件保存地址');
- if(template.id===parent.id)throw Error('原图固定模板与文件保存地址须使用不同的文件夹');
+ let scanned;
  const items=selected.map(folder=>{
   const record=folderCreationRecord(batch,folder.key);
+  const records=batch.sourceSummary?.folderCreations||{},registered=records[folder.key]||Object.values(records).find(value=>value?.name===folder.name);
+  if(!record&&!registered){
+   if(scanned===undefined)scanned=scannedDirectories(batch,folders,parent,template);
+   const child=scanned?.get(folder.key);if(child)return {...folder,breed:folder.name,destinationUrl:child.url};
+   throw Error('请先确认创建并核对这个文件夹，或刷新完成进度后重新核对：'+folder.name);
+  }
   if(!record||!['created','reused'].includes(record.state)||record.provider!=='drive'||!idPattern.test(record.id||'')||record.parentId!==parent.id||record.destinationKey!==destination.key||record.name!==folder.name)throw Error('请先确认创建并核对这个文件夹：'+folder.name);
   const child=driveLink(record.url,'已创建文件夹地址');
   if(child.id!==record.id||child.id===parent.id||child.id===template.id)throw Error('原图制作目标与已创建文件夹记录不一致，请重新核对：'+folder.name);

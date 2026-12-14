@@ -9,6 +9,8 @@
 5. Site URL 和 Redirect URL 均为 `https://chiarachen86-ux.github.io/etsy-studio/`。
 6. 前端使用 `src/config.js` 中的公开连接标识。Google 登录仅申请 `openid email profile`，不申请 Drive 权限。
 
+Google 应用仍处于“测试”时，必须在同一 OAuth 客户端所属项目的 Google Auth Platform → 目标对象 → 测试用户中添加要登录的邮箱。403 access_denied 且提示“仅测试人员可以访问”表示测试名单问题，修改工作台密码或刷新网页不能解除；只添加指定测试账号即可，不需要发布应用或接受新账号的 Cloud 服务开通条款。
+
 当前没有自动创建 profiles 的触发器；前端首次登录后 upsert 本人资料。业务操作更新相应 updated_at。
 
 会话仅在当前标签页 sessionStorage 中持久化；业务云端数据不缓存到演示 localStorage。导出只遍历业务表，排除用户归属标识和认证状态。导入会重新生成记录 ID，服务器强制当前账号归属。

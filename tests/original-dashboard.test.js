@@ -10,30 +10,31 @@ function data({source='A 需要4张原图；B需要6张原图。',pending=false}
  const b={id:'batch',name:'12.13.26',doc:'https://docs.google.com/document/d/names/edit',date:'2026-12-13',saveAddress:'https://drive.google.com/drive/folders/output',originalRequirement:source,sourceSummary:{analysis,originalRequirement:source}};
  return {batches:[b],products:[],tasks:[]};
 }
-test('original stage follows naming folders and precedes the other image types without duplicate original plans',()=>{
+test('original controls precede one merged statistics table per naming folder',()=>{
  const html=overviewPanel(data());
  assert.ok(html.indexOf('class="folder-links"')<html.indexOf('data-original-stage'));
  assert.ok(html.indexOf('data-original-stage')<html.indexOf('<h3>图片需求</h3>'));
- assert.equal((html.match(/data-original-group /g)||[]).length,2);
+ assert.doesNotMatch(html,/data-original-group /);
+ assert.equal((html.match(/data-plan-editor /g)||[]).length,2);
  assert.equal((html.match(/data-type="原图"/g)||[]).length,2);
  assert.equal((html.match(/data-type="场景图"/g)||[]).length,2);
  const images=html.slice(html.indexOf('<h3>图片需求</h3>'));
- assert.doesNotMatch(images,/<td>原图<\/td>|data-type="原图"/);
+ assert.equal((images.match(/data-type="原图"/g)||[]).length,2);
  assert.match(html,/data-type="原图"[^>]*value="4"/);
  assert.match(html,/data-type="原图"[^>]*value="6"/);
  assert.match(html,/52 张计划/);
- assert.match(html,/模板每份 21 张 · 本批次 42 张计划/);
+ assert.match(html,/本批次 52 张计划（含原图）/);
  assert.match(html,/保留文案与构图要求/);
 });
 
-test('pending original analysis stays separate and request text is escaped',()=>{
+test('pending original analysis stays beside merged counts and request text is escaped',()=>{
  const records=data({source:'<img src=x onerror=alert(1)>\n每个文件夹原图5张',pending:true});
  const html=overviewPanel(records);
  assert.match(html,/原图制作需求待分析/);
  assert.match(html,/&lt;img src=x onerror=alert\(1\)&gt;/);
  assert.doesNotMatch(html,/<img src=x/);
  assert.match(html,/42 张计划/);
- const original=html.slice(html.indexOf('data-original-stage'),html.indexOf('<h3>图片需求</h3>'));
+ const original=html.slice(html.indexOf('<h3>图片需求</h3>'));
  assert.equal((original.match(/data-type="原图"[^>]*value="0"/g)||[]).length,2);
 });
 
@@ -45,4 +46,51 @@ test('legacy shared template originals retain their own completion cells and old
  assert.match(html,/74 张计划/);
  assert.equal((html.match(/data-type="原图"[^>]*value="16"[^>]*disabled/g)||[]).length,2);
  assert.equal((html.match(/data-completion-count="原图">8 \/ 16<\/span>/g)||[]).length,2);
+});
+
+function mergedCards(html){
+ return [...html.slice(html.indexOf('<h3>图片需求</h3>')).matchAll(/<section class="folder-group"[^>]*>[\s\S]*?<\/section>/g)].map(match=>match[0]);
+}
+function countRows(card){
+ const body=card.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1];assert.ok(body);
+ return [...body.matchAll(/<tr><td>([^<]+)<\/td><td>([\s\S]*?)<\/td><td>[\s\S]*?<\/td><\/tr>/g)].map(match=>({type:match[1],cell:match[2],value:Number(match[2].match(/value="(\d+)"/)?.[1]??match[2])}));
+}
+
+test('inventory plus explicit originals displays and sorts the original production plan instead of its source inventory',()=>{
+ const records=data(),analysis=records.batches[0].sourceSummary.analysis;
+ analysis.imageBasis='folder-count';analysis.groups=[{name:'A',types:{原图:{existing:9},场景图:{existing:7}},existingTotal:16},{name:'B',types:{原图:{existing:12},场景图:{existing:11}},existingTotal:23}];analysis.existingTotal=39;
+ const html=overviewPanel(records),cards=mergedCards(html);assert.equal(cards.length,2);
+ for(const [index,planned] of [4,6].entries()){
+  const rows=countRows(cards[index]),original=rows.find(row=>row.type==='原图');
+  assert.equal(original.value,planned);assert.match(original.cell,/data-plan-input/);assert.equal((cards[index].match(/data-plan-input/g)||[]).length,1);
+  assert.equal(rows.find(row=>row.type==='场景图').value,index?11:7);assert.doesNotMatch(rows.find(row=>row.type==='场景图').cell,/input/);
+  assert.deepEqual(rows.slice(0,2).map(row=>row.type),['场景图','原图']);
+ }
+ assert.match(html,/10 张计划/);assert.match(html,/来源图片总数 39/);assert.doesNotMatch(html,/data-type="原图"[^>]*value="(?:9|12)"/);
+ assert.match(html,/保留文案与构图要求/);
+});
+
+test('original-only requirements keep just original quantities editable in each merged table',()=>{
+ const records=data(),batch=records.batches[0];batch.sourceSummary.analysis.imageBasis='none';batch.sourceSummary.analysis.groups=[];
+ let html=overviewPanel(records),cards=mergedCards(html);assert.equal(cards.length,2);assert.match(html,/10 张计划/);
+ for(const [index,value] of [4,6].entries()){
+  const rows=countRows(cards[index]);assert.equal(rows.length,summaryTypes.length);assert.equal(rows[0].type,'原图');assert.equal(rows[0].value,value);
+  assert.equal((cards[index].match(/data-plan-input/g)||[]).length,1);assert.match(rows[0].cell,/data-type="原图"/);
+  for(const row of rows.slice(1)){assert.doesNotMatch(row.cell,/input/);assert.equal(row.value,0)}
+ }
+ batch.sourceSummary.folderPlanOverrides={'name:A':{原图:8}};
+ html=overviewPanel(records);cards=mergedCards(html);assert.equal(countRows(cards[0]).find(row=>row.type==='原图').value,8);assert.match(html,/14 张计划/);
+ assert.equal((html.match(/data-action="generate-originals-pilot"/g)||[]).length,1);assert.equal((html.match(/data-original-editor/g)||[]).length,1);
+});
+
+test('merged shared-template rows are descending and their unique quantities equal the overview plan once',()=>{
+ const html=overviewPanel(data()),cards=mergedCards(html);let summed=0;
+ assert.equal(cards.length,2);
+ for(const card of cards){
+  const rows=countRows(card),values=rows.map(row=>row.value);
+  assert.equal(rows.length,summaryTypes.length);assert.equal(rows.filter(row=>row.type==='原图').length,1);assert.equal(new Set(rows.map(row=>row.type)).size,summaryTypes.length);
+  assert.deepEqual(values,[...values].sort((a,b)=>b-a));assert.deepEqual(rows.slice(0,3).map(row=>row.type),['场景图','原图','品种选择图']);
+  summed+=values.reduce((sum,value)=>sum+value,0);
+ }
+ assert.equal(summed,52);assert.match(html,/52 张计划/);assert.match(html,/本批次 52 张计划（含原图）/);assert.doesNotMatch(html,/74 张计划|data-original-group/);
 });

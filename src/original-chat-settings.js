@@ -1,6 +1,7 @@
 import {canonicalTarget} from '../extension/core.js';
 
 export const ORIGINAL_CHAT_METADATA_KEY='etsy_original_generation_chat_url';
+export const FOLDER_CHAT_METADATA_KEY='etsy_folder_creation_chat_url';
 
 export function normalizeOriginalChat(value){
  if(typeof value!=='string'||value.length>4096||/[\u0000-\u001f\u007f\u2028\u2029]/.test(value))throw Error('原图制作对话链接无效');
@@ -34,5 +35,11 @@ export function originalChatFromFragment(fragment=''){
  const values=new URLSearchParams(fragment.replace(/^#/,'' )).getAll('original_chat');
  if(!values.length)return '';
  if(values.length!==1)throw Error('原图对话配置地址包含重复目标');
+ return normalizeOriginalChat(values[0]);
+}
+export function folderChatFromFragment(fragment=''){
+ const values=new URLSearchParams(String(fragment).replace(/^#/,'' )).getAll('folder_chat');
+ if(!values.length)return '';
+ if(values.length!==1)throw Error('建夹对话配置地址包含重复目标');
  return normalizeOriginalChat(values[0]);
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {googleAccountLoginOptions,switchGoogleAccount} from '../src/account-switch.js';
-import {ORIGINAL_CHAT_METADATA_KEY,normalizeOriginalChat} from '../src/original-chat-settings.js';
+import {ORIGINAL_CHAT_METADATA_KEY,FOLDER_CHAT_METADATA_KEY,normalizeOriginalChat} from '../src/original-chat-settings.js';
 
 const redirectTo='https://studio.invalid/?account_switch=one-time-attempt';
 
@@ -74,7 +74,7 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
  const context={
   URL,crypto:{randomUUID:()=> 'fresh-account-attempt'},siteUrl:'https://studio.invalid/',
   location:{href:'https://studio.invalid/?switch_account=1&folder_delete=old-operation',origin:'https://studio.invalid'},
-  switchAccountRequested:bootstrap,switchingAccount:bootstrap,authEventVersion:0,authTicket:0,epoch:0,authInitialized:false,originalChatSetup:'',configureOriginalChat:async()=>{},passwordRecovery:{flowType:'pkce',pending:()=>false,active:()=>false,hasIntent:()=>false,observe(){},finish(){}},
+  switchAccountRequested:bootstrap,switchingAccount:bootstrap,authEventVersion:0,authTicket:0,epoch:0,authInitialized:false,originalChatSetup:'',folderChatSetup:'',configureOriginalChat:async()=>{},passwordRecovery:{flowType:'pkce',pending:()=>false,active:()=>false,hasIntent:()=>false,observe(){},finish(){}},
   session:null,mode:'loading',db:{batches:[{id:'old-batch'}]},raw:{old:true},edit:null,cloudError:false,
   SOURCE_DRAFT:draftKeys[0],FOLDER_CREATE_DRAFT:draftKeys[1],COMPLETION_DRAFT:draftKeys[2],FOLDER_DELETE_DRAFT:draftKeys[3],
   folderOAuthReturn:'old-operation',folderDeleteOAuthReturn:'old-operation',
@@ -146,7 +146,7 @@ function originalChatHarness({pending={target:originalChatTarget,attempt:'matchi
  const url=new URL('https://studio.invalid/?keep=preference');if(callback)url.searchParams.set('account_switch',callback);
  const context={
   URL,Date:{now:()=>1000000},location:{href:url.href},authTicket:4,session:next,
-  ORIGINAL_CHAT_SETUP:key,ORIGINAL_CHAT_METADATA_KEY,normalizeOriginalChat,originalChatSetup:fragment,switchAccountRequested:false,
+  ORIGINAL_CHAT_SETUP:key,ORIGINAL_CHAT_METADATA_KEY,FOLDER_CHAT_METADATA_KEY,normalizeOriginalChat,originalChatSetup:fragment,folderChatSetup:'',switchAccountRequested:false,
   sessionStorage:{getItem:key=>values.get(key)??null,removeItem:key=>values.delete(key)},
   async run(fn){await fn()},
   client:{auth:{async updateUser(request){calls.push(JSON.parse(JSON.stringify(request)));return updateUser?updateUser(request):{data:{user:returnedUser},error:null}}}}
@@ -162,6 +162,17 @@ test('the actual original chat setup consumes a matching fresh private intent in
  assert.deepEqual(calls,[{data:{[ORIGINAL_CHAT_METADATA_KEY]:originalChatTarget}}]);
  assert.equal(context.session.user,returnedUser);assert.equal(context.originalChatSetup,'');assert.equal(values.has(key),false);
  const url=new URL(context.location.href);assert.equal(url.searchParams.has('account_switch'),false);assert.equal(url.searchParams.get('keep'),'preference');
+});
+
+test('a private folder-chat setup updates only its own metadata field and preserves the original-chat setting',async()=>{
+ const folderTarget='https://chatgpt.com/c/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+ const {context,next,calls,returnedUser}=originalChatHarness({pending:{folderTarget,attempt:'matching-attempt',at:900000}});
+ returnedUser.user_metadata[FOLDER_CHAT_METADATA_KEY]=folderTarget;
+ await context.configureOriginalChat(next,4);
+ assert.deepEqual(calls,[{data:{[FOLDER_CHAT_METADATA_KEY]:folderTarget}}]);
+ assert.equal(context.session.user.user_metadata[ORIGINAL_CHAT_METADATA_KEY],originalChatTarget);
+ assert.equal(context.session.user.user_metadata[FOLDER_CHAT_METADATA_KEY],folderTarget);
+ assert.equal(context.folderChatSetup,'');
 });
 
 test('expired, future or mismatched original chat intents never write account metadata',async()=>{

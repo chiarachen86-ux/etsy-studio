@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {chatTarget,analysisPrompt} from '../src/chat-handoff.js';
-import {canonicalTarget,checkJob,permittedSender,canClick,normalizeDemandOptions,normalizeOriginalGenerationRequest,originalGenerationPrompt} from '../extension/core.js';
+import {canonicalTarget,checkJob,permittedSender,canClick,normalizeDemandOptions,normalizeOriginalGenerationRequest,originalGenerationPrompt,usesSharedOriginalRoot,PROMPT_VERSION,SHARED_ORIGINAL_PROMPT_VERSION} from '../extension/core.js';
 const target='https://chatgpt.com/g/g-p-example-project/c/11111111-2222-3333-4444-555555555555';
 const id='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 test('preserves an existing conversation path and rejects new chats or other sites',()=>{assert.equal(chatTarget(target+'?x=1#fragment'),target);assert.equal(canonicalTarget(target),target);for(const bad of ['https://chatgpt.com/','https://evil.example/c/11111111-2222-3333-4444-555555555555','javascript:alert(1)','https://u:p@chatgpt.com/c/11111111-2222-3333-4444-555555555555']){assert.throws(()=>chatTarget(bad));assert.throws(()=>canonicalTarget(bad))}});
@@ -116,6 +117,30 @@ test('queue sends the normalized original stage only with a compatible extension
 });
 
 const generationRequest=(scope='all')=>({version:1,kind:'original-generation',batchId:'batch',batchName:'12.13.26',templateUrl:'https://drive.google.com/drive/u/0/folders/template',saveAddress:'https://drive.google.com/drive/folders/output',target,originalRequirement:'  保留模板文案\r\n只替换宠物图案  ',items:[{key:'name:British Shorthair',name:'British Shorthair（英国短毛猫） -蜡烛',destinationUrl:'https://drive.google.com/drive/folders/cat'},{key:'name:Greyhound',name:'Greyhound（灵缇犬） -蜡烛',destinationUrl:'https://drive.google.com/drive/folders/dog'}],scope,signature:'verified-snapshot'});
+
+test('shared original roots derive safe template reads from IDs instead of an optional client scope flag',()=>{
+ const request=generationRequest();request.templateUrl='https://drive.google.com/drive/u/0/folders/output?resourcekey=template-key';
+ const normalized=normalizeOriginalGenerationRequest(request),prompt=originalGenerationPrompt(request);
+ assert.equal(usesSharedOriginalRoot(request),true);assert.equal(usesSharedOriginalRoot(normalized),true);
+ assert.equal(usesSharedOriginalRoot(generationRequest()),false);
+ assert.match(prompt,/只读分页列出根目录直属项目/);assert.match(prompt,/parents 包含该根目录ID、图片MIME/);assert.match(prompt,/文件名明确属于“原图”/);
+ assert.match(prompt,/不进入任何子目录，不跟随快捷方式/);assert.match(prompt,/真实 \{id,name,mimeType,modifiedTime\}/);assert.match(prompt,/后续生成结果绝不加入模板清单/);
+ assert.match(prompt,/只读取一次/);assert.match(prompt,/中断重试先对照原固定清单/);assert.doesNotMatch(prompt,/列出 templateUrl 文件夹及子文件夹/);
+ assert.equal(originalGenerationPrompt({...request,templateReadScope:'recursive'}),prompt);
+ assert.equal('templateReadScope' in normalizeOriginalGenerationRequest({...request,templateReadScope:'recursive'}),false);
+ const job=checkJob({id,kind:'original-generation',request,target,prompt});assert.deepEqual(job.request,normalized);
+ assert.throws(()=>checkJob({...job,prompt:originalGenerationPrompt(generationRequest())}),/固定制作指令/);
+ assert.throws(()=>normalizeOriginalGenerationRequest({...request,items:[{...request.items[0],destinationUrl:request.saveAddress}]}),/不能写入模板或批次根目录/);
+ assert.equal(PROMPT_VERSION,10);assert.equal(SHARED_ORIGINAL_PROMPT_VERSION,11);
+});
+
+test('separate-root generation keeps its exact version-10 wire prompt for existing extensions',()=>{
+ const request={version:1,kind:'original-generation',batchId:'legacy-batch',batchName:'Legacy',templateUrl:'https://drive.google.com/drive/folders/template',saveAddress:'https://drive.google.com/drive/folders/output',target:'https://chatgpt.com/c/11111111-2222-3333-4444-555555555555',originalRequirement:'Keep original layout',items:[{key:'name:Cat',name:'Cat',destinationUrl:'https://drive.google.com/drive/folders/cat'}],scope:'pilot',signature:'legacy-snapshot'};
+ const prompt=originalGenerationPrompt(request);
+ // Captured from the shipped version-10 implementation before shared-root support.
+ assert.equal(createHash('sha256').update(prompt).digest('hex'),'1ab070afa159da048833cd3d7196a8df3384a85973eddc07088723768388041d');
+ assert.match(prompt,/列出 templateUrl 文件夹及子文件夹/);assert.equal(usesSharedOriginalRoot(request),false);
+});
 
 test('generation jobs bind saved source, selected output folders and the private target to a fixed prompt',()=>{
  const request=generationRequest(),prompt=originalGenerationPrompt(request),job=checkJob({id,kind:'original-generation',request,target,prompt});

@@ -1,6 +1,8 @@
 import {createDriveFolder,driveCreateScope} from './folder-create.js';
 import {assertFolderCreateRequest,folderCreationRecord,createLocalFolder,matchingFolderAuthorization} from './folder-destination.js';
 import {folderBatchRequest,assertFolderBatchRequest} from './folder-batch.js';
+import {folderGenerationRequest,assertFolderGenerationRequest} from './folder-generation.js';
+import {folderGenerationPrompt} from '../extension/core.js';
 import {folderDeletionRequest,assertFolderDeletionRequest,finishFolderDeletion,applyFolderDeletions} from './folder-delete.js';
 import {resolveDriveFolderDeletion,trashDriveFolder} from './folder-delete-drive.js';
 import {parseDemandAnalysis,getImageRequirement,applySharedImageTemplate} from './demand-model.js';
@@ -11,7 +13,7 @@ import {originalGenerationRequest,assertOriginalGenerationRequest} from './origi
 import {renameFolder} from './folder-names.js';
 import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
 import {overviewPanel} from './dashboard.js';
-import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,queueOriginalGeneration,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
+import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,queueOriginalGeneration,queueFolderGeneration,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
 import {supabaseUrl,supabaseKey,siteUrl} from './config.js';
@@ -20,10 +22,12 @@ import {checkedRelease,appUpdateUrl} from './app-update.js';
 import {createDriveAuthStorage} from './drive-auth-storage.js';
 import {driveOAuthResumeState} from './drive-oauth-resume.js';
 import {googleAccountLoginOptions,switchGoogleAccount} from './account-switch.js';
-import {ORIGINAL_CHAT_METADATA_KEY,normalizeOriginalChat,pickFixedOriginalChat,hydrateOriginalChat,originalChatFromFragment} from './original-chat-settings.js';
+import {ORIGINAL_CHAT_METADATA_KEY,FOLDER_CHAT_METADATA_KEY,normalizeOriginalChat,pickFixedOriginalChat,hydrateOriginalChat,originalChatFromFragment,folderChatFromFragment} from './original-chat-settings.js';
 import {emailPasswordSignIn,sendPasswordReset,setWorkbenchPassword} from './password-auth.js';
 import {createPasswordRecoveryState} from './password-recovery.js';
 import {passwordLoginPanel,workbenchPasswordPanel} from './auth-views.js';
+import {batchAddressState,applyBatchAddress} from './batch-address.js';
+import {originalTemplatePrompt} from './original-template-prompt.js';
 import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kindFor,recycleOps,purgeOps,backup,importOps} from './data.js';
 
 const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=[...summaryTypes,'其他'];
@@ -38,9 +42,9 @@ const completionOAuthReturn=new URL(location.href).searchParams.get('completion_
 const folderDeleteOAuthReturn=new URL(location.href).searchParams.get('folder_delete');
 const switchAccountRequested=new URL(location.href).searchParams.get('switch_account')==='1';let switchingAccount=switchAccountRequested;
 const passwordRecovery=createPasswordRecoveryState(location.href);
-const ORIGINAL_CHAT_SETUP='etsyStudioOriginalChatSetupV1';let originalChatSetup='';
-try{originalChatSetup=originalChatFromFragment(new URL(location.href).hash)}catch{}
-if(new URLSearchParams(new URL(location.href).hash.slice(1)).has('original_chat')){const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));fragment.delete('original_chat');url.hash=fragment.toString();history.replaceState(null,'',url.href)}
+const ORIGINAL_CHAT_SETUP='etsyStudioOriginalChatSetupV1';let originalChatSetup='',folderChatSetup='';
+try{originalChatSetup=originalChatFromFragment(new URL(location.href).hash);folderChatSetup=folderChatFromFragment(new URL(location.href).hash)}catch{}
+if(['original_chat','folder_chat'].some(key=>new URLSearchParams(new URL(location.href).hash.slice(1)).has(key))){const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));fragment.delete('original_chat');fragment.delete('folder_chat');url.hash=fragment.toString();history.replaceState(null,'',url.href)}
 const localFolderParents=new Map();let folderCreating=false,folderResumeStarted=false;
 const folderCreationStates={};
 const completionStates={},completionAttempts=new Map();let completionResumeStarted=false,completionScheduled=false;
@@ -64,6 +68,7 @@ function chrome(){
  $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud'||passwordRecovery.hasIntent();$('#refreshCloud').disabled=busy||reading>0;
  $('#syncState').textContent=mode==='cloud'?(busy?'正在处理…':reading?'正在读取云端…':cloudError?'云端读取失败':session.user.email||'已登录'):mode==='demo'?'● 本地演示':'未登录';
  document.querySelectorAll('#passwordLoginForm input,#passwordLoginForm button,#workbenchPasswordForm input,#workbenchPasswordForm button,[data-action="reset-workbench-password"]').forEach(node=>node.disabled=busy);
+ for(const editor of document.querySelectorAll('[data-original-editor]')){const batchId=editor.dataset.batchId,locked=busy||completionStates[batchId]?.running||originalGenerationStates[batchId]?.running||folderDeletionStates[batchId]?.running;editor.querySelectorAll('textarea,input,button').forEach(node=>node.disabled=!!locked)}
 }
 function landing(message='登录后即可在不同设备使用同一份数据。'){$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+passwordLoginPanel();chrome()}
 function draw(){if(passwordRecovery.active(session)){$('#root').innerHTML=head('重设工作台密码','请为当前邮箱设置新的工作台密码。')+workbenchPasswordPanel(session.user.email,{recovery:true});chrome();return}if(mode==='cloud'||mode==='demo'){render();if(cloudError)$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
@@ -93,7 +98,7 @@ async function loadCloud(){
   }));
   if(ticket!==epoch||owner!==session?.user.id)return;
   const changed=cloudError||JSON.stringify(raw)!==JSON.stringify(next);
-  raw=next;const loaded=toDb(raw);db={...loaded,batches:hydrateOriginalChat(loaded.batches,pickFixedOriginalChat(session.user,loaded.batches))};cloudError=false;
+  raw=next;const loaded=toDb(raw);db={...loaded,batches:hydrateOriginalChat(loaded.batches.map(batch=>applyBatchAddress(batch,batch)),pickFixedOriginalChat(session.user,loaded.batches))};cloudError=false;
   for(const batch of db.batches)for(const job of batch.sourceSummary?.originalGenerationJobs||[])if(job?.id)originalJobs.set(job.id,{...originalJobs.get(job.id),...job,batchId:batch.id,owner});
   // A routine poll must not close navigation, clear search or interrupt a form.
   if(changed&&!edit&&!hasPlanEdits()&&!hasPasswordEdits()&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
@@ -111,7 +116,7 @@ async function apply(operations){
 async function persist(kind,r,isEdit){
  if(kind==='batch'&&'imageKind' in r){const template=r.imageKind==='folder-template';r.imageRequirement={kind:template?'folder':r.imageKind,url:r.imageKind==='none'?'':String(r.imageUrl||'').trim(),...(template?{usage:'shared-template'}:{})};delete r.imageKind;delete r.imageUrl;}
  if(kind==='batch'){
-  const previous=db.batches.find(batch=>batch.id===r.id),target=pickFixedOriginalChat(session?.user,db.batches);if(target)r.originalGenerationTarget=target;r.originalRequirement=originalRequirement(r);r.sourceSummary={...r.sourceSummary,originalRequirement:r.originalRequirement,...('originalGenerationTarget' in r?{originalGenerationTarget:r.originalGenerationTarget.trim()}:{}),...('originalTemplateUrl' in r?{originalTemplateUrl:r.originalTemplateUrl.trim()}:{} )};
+  const previous=db.batches.find(batch=>batch.id===r.id),target=pickFixedOriginalChat(session?.user,db.batches);r=applyBatchAddress(r,previous);if(target)r.originalGenerationTarget=target;r.originalRequirement=originalRequirement(r);if(!previous&&!r.originalRequirement||previous&&r.doc!==previous.doc&&r.originalRequirement===originalTemplatePrompt(previous.doc))r.originalRequirement=originalTemplatePrompt(r.doc)||r.originalRequirement;r.sourceSummary={...r.sourceSummary,originalRequirement:r.originalRequirement,...('originalGenerationTarget' in r?{originalGenerationTarget:r.originalGenerationTarget.trim()}:{}),...('originalTemplateUrl' in r?{originalTemplateUrl:r.originalTemplateUrl.trim()}:{} )};
   if(previous&&originalRequirement(previous)!==r.originalRequirement&&r.sourceSummary.folderPlanOverrides)r.sourceSummary.folderPlanOverrides=Object.fromEntries(Object.entries(r.sourceSummary.folderPlanOverrides).map(([key,counts])=>[key,Object.fromEntries(Object.entries(counts).filter(([type])=>type!=='原图'))]));
  }
  validate(kind,r);
@@ -202,12 +207,12 @@ async function configureOriginalChat(next,ticket){
  let pending;try{pending=JSON.parse(sessionStorage.getItem(ORIGINAL_CHAT_SETUP)||'null')}catch{}
  const callback=new URL(location.href).searchParams.get('account_switch'),now=Date.now();
  const valid=pending&&pending.attempt===callback&&callback&&Number.isFinite(pending.at)&&now>=pending.at&&now-pending.at<=600000;
- const target=valid?normalizeOriginalChat(pending.target):!switchAccountRequested?originalChatSetup:'';if(!target)return;
+ const target=valid&&pending.target?normalizeOriginalChat(pending.target):!switchAccountRequested?originalChatSetup:'',folderTarget=valid&&pending.folderTarget?normalizeOriginalChat(pending.folderTarget):!switchAccountRequested?folderChatSetup:'';if(!target&&!folderTarget)return;
  await run(async()=>{
   if(ticket!==authTicket||next.user.id!==session?.user.id)return;
-  const {data,error}=await client.auth.updateUser({data:{[ORIGINAL_CHAT_METADATA_KEY]:target}});if(error)throw error;
+  const {data,error}=await client.auth.updateUser({data:{...(target?{[ORIGINAL_CHAT_METADATA_KEY]:target}:{}),...(folderTarget?{[FOLDER_CHAT_METADATA_KEY]:folderTarget}:{})}});if(error)throw error;
   if(ticket!==authTicket||next.user.id!==session?.user.id||data.user?.id!==next.user.id)return;
-  session={...session,user:data.user};originalChatSetup='';sessionStorage.removeItem(ORIGINAL_CHAT_SETUP);
+  session={...session,user:data.user};originalChatSetup='';folderChatSetup='';sessionStorage.removeItem(ORIGINAL_CHAT_SETUP);
   const url=new URL(location.href);url.searchParams.delete('account_switch');history.replaceState(null,'',url.href);
  });
 }
@@ -223,10 +228,11 @@ async function switchAccount(){
  if(location.origin!==new URL(siteUrl).origin){msg('请到正式网站切换 Google 账号');return}
  switchingAccount=true;++authEventVersion;++authTicket;++epoch;
  const redirect=new URL(siteUrl),attempt=crypto.randomUUID();redirect.searchParams.set('account_switch',attempt);
- try{await switchGoogleAccount(client.auth,{redirectTo:redirect.href,reset:async()=>{await clearSignedOutState();if(originalChatSetup)sessionStorage.setItem(ORIGINAL_CHAT_SETUP,JSON.stringify({target:originalChatSetup,attempt,at:Date.now()}))}})}catch(error){switchingAccount=false;draw();throw error}
+ try{await switchGoogleAccount(client.auth,{redirectTo:redirect.href,reset:async()=>{await clearSignedOutState();if(originalChatSetup||folderChatSetup)sessionStorage.setItem(ORIGINAL_CHAT_SETUP,JSON.stringify({target:originalChatSetup,folderTarget:folderChatSetup,attempt,at:Date.now()}))}})}catch(error){switchingAccount=false;draw();throw error}
 }
 $('#switchAccount').onclick=()=>{if(edit||hasPlanEdits()||hasPasswordEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('请先保存当前修改并关闭弹窗，再切换账号');return}run(switchAccount)};
 $('#authButton').onclick=()=>run(async()=>{
+ if(hasOriginalEdits()){msg('请先保存原图需求，再切换登录状态');return}
  if(!session){landing();$('#loginEmail')?.focus();return}
  if(!confirm('退出当前账号？云端记录会保留。'))return;
  const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;
@@ -248,9 +254,24 @@ $('#updateApp').onclick=()=>{
 $('#form').addEventListener('submit',e=>{e.preventDefault();if(busy)return;const state={...edit},col=Object.keys(kindFor).find(k=>kindFor[k]===state.kind),old=db[col].find(x=>x.id===state.id);const data={...old,...Object.fromEntries(new FormData(e.target)),id:state.id||uuid(),...(state.image?{image:state.image}:{})};for(const k of ['planned','done','rework'])if(k in data)data[k]=Number(data[k]);run(async()=>{await persist(state.kind,data,!!state.id);$('#modal').classList.remove('open');edit=null;draw();msg(mode==='cloud'?'已保存到云端':'已保存到本浏览器')})});
 $('#cancel').onclick=()=>{if(!busy){$('#modal').classList.remove('open');edit=null;sourceScan=null;sessionStorage.removeItem(SOURCE_DRAFT)}};
 $('#menu').onclick=()=>$('#side').classList.toggle('open');
-$('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){view=b.dataset.view;draw()}};
+$('#nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b&&!busy){if(hasOriginalEdits()){msg('请先保存原图需求，再切换页面');return}view=b.dataset.view;draw()}};
 const planSaveQueue=[];let planSaving=false;
-function hasPlanEdits(){return planSaving||planSaveQueue.length>0||!!document.querySelector('[data-plan-unsaved="true"]')||document.activeElement?.matches('[data-plan-input]')}
+function hasOriginalEdits(){return !!document.querySelector('[data-original-editor][data-original-unsaved="true"]')}
+function hasPlanEdits(ignoreOriginal=false){return planSaving||planSaveQueue.length>0||!!document.querySelector('[data-plan-unsaved="true"]')||document.activeElement?.matches('[data-plan-input]')||!ignoreOriginal&&hasOriginalEdits()}
+function originalStageEditor(batchId){return [...document.querySelectorAll('[data-original-editor]')].find(editor=>editor.dataset.batchId===batchId)}
+function originalStageStatus(editor,message){const node=editor?.querySelector('[data-original-save-state]');if(node)node.textContent=message}
+async function saveOriginalStage(batchId,{quiet=false}={}){
+ const editor=originalStageEditor(batchId),batch=db.batches.find(record=>record.id===batchId),owner=session?.user.id;
+ if(!editor||!batch)throw Error('原图需求已变化，请刷新后重试');
+ if(edit||hasPlanEdits(true)||syncingAnalysis||folderCreating||folderDeleting||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running))throw Error('请先等待当前编辑、同步或制作完成');
+ if((batch.sourceSummary?.originalGenerationJobs||[]).some(job=>['preparing','queued','clicked','uncertain'].includes(job.state)))throw Error('上一条原图制作任务状态待核对，请先打开制作对话检查');
+ const requirement=editor.querySelector('[data-original-requirement]').value,template=editor.querySelector('[data-original-template]')?.value??batch.originalTemplateUrl??batch.sourceSummary?.originalTemplateUrl??'';
+ if(requirement===originalRequirement(batch)&&template===(batch.originalTemplateUrl??batch.sourceSummary?.originalTemplateUrl??'')){editor.dataset.originalUnsaved='false';return batch}
+ originalStageStatus(editor,'正在保存…');
+ try{await persist('batch',{...batch,originalRequirement:requirement,originalTemplateUrl:template},true);if(owner!==session?.user.id)throw Error('账号已变化，请重新读取原图需求');const unchanged=editor.querySelector('[data-original-requirement]').value===requirement&&(editor.querySelector('[data-original-template]')?.value??template)===template;editor.dataset.originalUnsaved=String(!unchanged);originalStageStatus(editor,unchanged?'已保存':'本次版本已保存，新修改尚未保存');if(!quiet){msg(unchanged?'原图需求已保存':'本次版本已保存，请继续保存新修改');if(!hasOriginalEdits())draw()}return db.batches.find(record=>record.id===batchId)}catch(error){originalStageStatus(editor,'未保存，请重试');throw error}
+}
+$('#root').addEventListener('input',event=>{const editor=event.target.closest('[data-original-editor]');if(editor&&event.target.matches('[data-original-requirement],[data-original-template]')){editor.dataset.originalUnsaved='true';originalStageStatus(editor,'未保存')}});
+$('#root').addEventListener('submit',event=>{const editor=event.target;if(!editor.matches('[data-original-editor]'))return;event.preventDefault();if(!busy)run(()=>saveOriginalStage(editor.dataset.batchId))});
 function hasFolderNameEdit(batchId,key){return [...document.querySelectorAll('[data-folder-editor]')].some(editor=>editor.dataset.batchId===batchId&&(key===undefined||editor.dataset.folderKey===key)&&!!editor.querySelector('[data-folder-input]:not([hidden])'))}
 function redrawPlansWhenIdle(){setTimeout(()=>{if(!hasPlanEdits()&&!edit&&view==='dashboard')draw()},150)}
 $('#root').addEventListener('focusout',e=>{if(e.target.matches('[data-plan-input]'))redrawPlansWhenIdle()});
@@ -285,10 +306,15 @@ $('#root').onclick=e=>{
  if(a==='reset-workbench-password'){requestWorkbenchPasswordReset();return}if(a==='leave-password-recovery'){passwordRecovery.finish();location.assign(siteUrl);return}
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
- if(a==='confirm-create-folders'){const batch=db.batches.find(r=>r.id===i);if(!batch)return;if(hasFolderNameEdit(i)){msg('请先确认所有文件夹名称修改');return}run(()=>performFolderCreation(folderBatchRequest(batch,session?.user.id)));return}
+ if(a==='generate-original-prompt'){
+  const batch=db.batches.find(record=>record.id===i),editor=originalStageEditor(i),prompt=originalTemplatePrompt(batch?.doc);if(!editor||!prompt){msg('请先在批次中填写 Google Drive 文件夹链接');return}editor.querySelector('[data-original-requirement]').value=prompt;editor.dataset.originalUnsaved='true';originalStageStatus(editor,'提示词已更新，请保存原图需求');return;
+ }
+ if(a==='copy-original-prompt'){const value=originalStageEditor(i)?.querySelector('[data-original-requirement]')?.value;if(!value?.trim()){msg('请先生成或填写原图提示词');return}run(async()=>{await navigator.clipboard.writeText(value);msg('已复制原图提示词')});return}
+ if(hasOriginalEdits()&&!['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){msg('请先保存原图需求，再执行其他操作');return}
+ if(a==='confirm-create-folders'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存原图、数量和文件夹名称修改');return}run(()=>handoffFolderGeneration(i));return}
  if(a==='delete-folder'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存数量和文件夹名称修改');return}run(()=>prepareFolderDeletion(i,b.dataset.folderKey));return}
  if(a==='scan-completion'){if(hasFolderNameEdit(i)||hasPlanEdits()){msg('请先保存数量和文件夹名称修改');return}run(()=>refreshCompletion(i));return}
- if(['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){if(hasFolderNameEdit(i)||hasPlanEdits()){msg('请先保存数量和文件夹名称修改');return}run(()=>handoffOriginalGeneration(i,a==='generate-originals-pilot'?'pilot':'all',{resume:a==='resume-originals'}));return}
+ if(['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){if(hasFolderNameEdit(i)||hasPlanEdits(true)){msg('请先保存数量和文件夹名称修改');return}run(()=>handoffOriginalGeneration(i,a==='generate-originals-pilot'?'pilot':'all',{resume:a==='resume-originals'}));return}
  if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
   const editor=b.closest('[data-folder-editor]');if(!editor)return;
   const input=editor.querySelector('[data-folder-input]');
@@ -393,12 +419,8 @@ function resumeAuthorizedWork(){
 }
 function resumeFolderCreation(){
  if(folderResumeStarted||mode!=='cloud'||!session||cloudError||reading)return;
- let pending;try{pending=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{sessionStorage.removeItem(FOLDER_CREATE_DRAFT);return}
- const state=driveOAuthResumeState({pending,owner:session.user.id,callback:folderOAuthReturn,access:refreshDriveAccess(),kind:'folder'});
- if(state==='invalid'){clearDriveResumeWait('folder');folderResumeStarted=true;if(!pending||pending.attempt===folderOAuthReturn)sessionStorage.removeItem(FOLDER_CREATE_DRAFT);clearOAuthQuery('folder_create',folderOAuthReturn);if(pending?.attempt===folderOAuthReturn)msg('建夹授权请求已失效，请重新确认');return}
- if(state==='waiting'){waitForDriveCredential('folder',resumeFolderCreation,()=>{try{showFolderAuthorization(pending,{full:pending.scope==='full',preservePending:true})}catch(error){msg(error.message)}});return}
- clearDriveResumeWait('folder');
- const start=()=>{if(folderResumeStarted||mode!=='cloud'||cloudError||pending.owner!==session?.user.id)return;let active;try{active=JSON.parse(sessionStorage.getItem(FOLDER_CREATE_DRAFT)||'null')}catch{return}if(active?.attempt!==pending.attempt||active?.owner!==pending.owner||active?.batchId!==pending.batchId||active?.signature!==pending.signature)return;if(!matchingFolderAuthorization(pending,session.user.id,folderOAuthReturn)){sessionStorage.removeItem(FOLDER_CREATE_DRAFT);clearOAuthQuery('folder_create',folderOAuthReturn);msg('建夹授权已失效，请重新点击确认');return}if(reading||busy||folderCreating){setTimeout(start,150);return}run(async()=>{folderResumeStarted=true;clearOAuthQuery('folder_create',folderOAuthReturn);await performFolderCreation(pending)})};setTimeout(start,0);
+ folderResumeStarted=true;clearDriveResumeWait('folder');sessionStorage.removeItem(FOLDER_CREATE_DRAFT);clearOAuthQuery('folder_create',folderOAuthReturn);$('#folderAuthorization')?.remove();
+ msg('文件夹创建已改为 GPT 交接，请点击“确认创建全部文件夹”发送最新名单');
 }
 async function selectLocalFolderParent(request){
  if(!window.showDirectoryPicker)throw Error('当前浏览器不支持选择本地保存目录，请在 Chrome 中使用或填写 Google Drive 文件夹链接');
@@ -608,6 +630,7 @@ async function saveOriginalGenerationJob(batchId,owner,entry){
 async function handoffOriginalGeneration(batchId,scope,{resume=false}={}){
  if(mode!=='cloud'||!session)throw Error('请在正式工作台登录后制作并上传原图');
  if(syncingAnalysis||folderCreating||folderDeleting||Object.values(completionStates).some(state=>state.running))throw Error('请先等待当前同步或统计完成');
+ await saveOriginalStage(batchId,{quiet:true});if(hasOriginalEdits())throw Error('请先保存其他批次的原图需求');
  await loadCloud();
  const owner=session.user.id,batch=db.batches.find(b=>b.id===batchId),request=originalGenerationRequest(batch,{scope});
  if(request.items.some(item=>batch.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('有文件夹删除尚未同步完成，请先核对后再制作');
@@ -640,7 +663,7 @@ function scheduleOriginalJobUpdate(job,state,error=''){
  const flush=async()=>{
   originalJobUpdateTimer=null;
   if(!originalJobUpdates.size)return;
-  if(busy||reading||hasPlanEdits()||edit||syncingAnalysis){originalJobUpdateTimer=setTimeout(flush,250);return}
+  if(busy||reading||hasPlanEdits(true)||edit||syncingAnalysis){originalJobUpdateTimer=setTimeout(flush,250);return}
   const [id,item]=originalJobUpdates.entries().next().value;originalJobUpdates.delete(id);
   if(session?.user.id===item.job.owner&&mode==='cloud')await run(async()=>{await saveOriginalGenerationJob(item.job.batchId,item.job.owner,{id,state:item.state,error:item.error});if(!edit&&!hasPlanEdits())draw()});
   if(originalJobUpdates.size)originalJobUpdateTimer=setTimeout(flush,0);
@@ -658,13 +681,13 @@ window.addEventListener('message',event=>{
 
 function batchFields(rec,defaults={}){
  if(rec?.sourceType==='folder')return legacyBatchFields(rec,defaults);
- const date=rec?.date||defaults.date||today(),image=getImageRequirement(rec||defaults),kind=image.url?(image.usage==='shared-template'?'folder-template':image.kind):'none';
+ const values=rec||defaults,date=rec?.date||defaults.date||today(),image=getImageRequirement(values),kind=image.url?(image.usage==='shared-template'?'folder-template':image.kind):'none',doc=values.doc||'',address=batchAddressState(values,rec);
+ const linkedField=(name,label,value,hidden)=>field(name,label,'text',value,true).replace('<div class="field full">','<div class="field full" id="linked-'+name+'"'+(hidden?' hidden':'' )+'>');
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date,true)+'<input type="hidden" id="field-sourceType" name="sourceType" value="document">'+
- '<div class="field full"><h3>1. 文件夹需求</h3><p class="muted">用于分析需要几个文件夹、每个文件夹叫什么名字。</p></div>'+field('doc','文件夹需求文档链接','url',rec?.doc||defaults.doc||'',true)+
- '<div class="field full"><h3>2. 原图</h3><p class="muted">填写每个文件夹的原图张数、文案和制作要求，也可粘贴原图需求文档链接。点击“分析需求”后交给 GPT 分析。</p></div>'+field('originalRequirement','原图制作需求','textarea',originalRequirement(rec||defaults),true)+
- field('originalTemplateUrl','固定原图模板文件夹链接','url',rec?.originalTemplateUrl||rec?.sourceSummary?.originalTemplateUrl||defaults.originalTemplateUrl||'',true)+'<p class="field full muted">原图制作使用固定的 GPT 对话。模板中只使用原图，按上方品种替换宠物图案并保留其他内容，上传到本批次已创建的对应文件夹。可先试做1张，再制作全部品种。</p>'+
- '<div class="field full"><h3>3. 图片需求</h3><p class="muted">用于分析场景图、尺寸图等其他图片。原图在上一步单独展示，数量不会重复计算。</p></div>'+field('imageKind','图片需求来源','select',kind,true,[{value:'none',label:'暂不填写'},{value:'document',label:'图片需求文档'},{value:'folder-template',label:'图片模板文件夹（全部共用）'},{value:'folder',label:'图片文件夹（仅盘点已有图片）'}])+field('imageUrl',kind==='folder-template'?'共用图片模板链接':kind==='folder'?'图片文件夹链接':'图片需求文档链接','url',image.url||'',true)+
- field('saveAddress','文件保存地址','text',rec?.saveAddress||defaults.saveAddress||'',true)+'<div class="field full muted">填写保存本批次文件的 Google Drive 文件夹链接或本地路径。点击“确认创建全部文件夹”，将按上方全部名称依次创建；已有同名文件夹会复用，本地目录只需选择一次。</div>'+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true)+
+ '<div class="field full"><h3>1. 文件夹需求</h3><p class="muted">填写一个文件夹链接，自动用于需求读取、固定原图模板和文件保存。</p></div>'+field('doc','文件夹链接（需求、模板和保存位置）','url',doc,true)+'<p class="field full muted" id="sharedAddressHint"'+(address.shared&&address.sharedTemplate?'':' hidden')+'>原图模板和文件保存地址已使用上方同一个文件夹，无需重复填写。</p>'+
+ '<p class="field full muted">原图提示词、模板和制作操作请在生产总览的“原图”板块完成。</p>'+
+ '<div class="field full"><h3>2. 图片需求</h3><p class="muted">用于分析场景图、尺寸图等其他图片；原图制作要求在生产总览设置，原图数量与其他图片在同一张表统计。</p></div>'+field('imageKind','图片需求来源','select',kind,true,[{value:'none',label:'暂不填写'},{value:'document',label:'图片需求文档'},{value:'folder-template',label:'图片模板文件夹（全部共用）'},{value:'folder',label:'图片文件夹（仅盘点已有图片）'}])+field('imageUrl',kind==='folder-template'?'共用图片模板链接':kind==='folder'?'图片文件夹链接':'图片需求文档链接','url',image.url||'',true)+
+ linkedField('saveAddress','文件保存地址（独立地址）',address.saveAddress,address.shared||!doc&&!address.saveAddress)+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true)+
  '<div class="field full"><span id="docBridgeInfo" class="notice"></span><p class="muted">保存仅保存资料；点击生产总览的“分析需求”后，将文件夹需求、原图制作需求和图片需求一起发送到指定 GPT 对话。</p></div>';
 }
 function legacyBatchFields(rec,defaults={}){
@@ -675,7 +698,15 @@ function legacyBatchFields(rec,defaults={}){
 }
 function setupBatchForm(rec){
  sourceScan=null;renderBridgeState();$('#field-name').readOnly=true;
- if($('#field-originalRequirement')){$('#field-originalRequirement').maxLength=8000;$('#field-originalRequirement').placeholder='例如：每个文件夹需要 16 张原图，文案按需求文档提取，保留中景、远景和不同背景。也可粘贴原图需求文档链接。'}
+ if($('#linked-saveAddress')){
+  const source=$('#field-doc');
+  const sync=()=>{
+   const state=batchAddressState({doc:source.value,sourceType:'document',saveAddress:$('#field-saveAddress').value,originalTemplateUrl:rec?.originalTemplateUrl||rec?.sourceSummary?.originalTemplateUrl||''},rec);
+   const input=$('#field-saveAddress');if(state.shared)input.value=state.saveAddress;$('#linked-saveAddress').hidden=state.shared||!source.value.trim()&&!input.value.trim();
+   $('#sharedAddressHint').hidden=!(state.shared&&state.sharedTemplate);
+  };
+  source.addEventListener('input',sync);sync();
+ }
  if($('#field-imageKind')){
   const showImage=()=>{const kind=$('#field-imageKind').value,input=$('#field-imageUrl');input.closest('.field').hidden=kind==='none';input.disabled=kind==='none';input.required=kind!=='none';input.previousElementSibling.textContent=kind==='folder-template'?'共用图片模板链接':kind==='folder'?'图片文件夹链接':'图片需求文档链接';};
   $('#field-imageKind').onchange=showImage;showImage();
@@ -687,7 +718,7 @@ function setupBatchForm(rec){
  $('#field-sourceType').onchange=()=>{sourceScan=null;$('#scanPreview')?.replaceChildren();show()};show();
  if(!rec){$('#readFolder').onclick=()=>run(readBatchFolder);$('#authorizeDrive').onclick=()=>run(authorizeDrive);$('#field-folder').oninput=()=>{sourceScan=null;$('#scanPreview').replaceChildren();$('#scanState').textContent='链接已更改，请重新统计。'}};
 }
-function batchDraft(){const f=new FormData($('#form'));return Object.fromEntries(['name','date','sourceType','doc','folder','productName','originalRequirement','originalTemplateUrl','saveAddress','imageKind','imageUrl','notes'].map(k=>[k,String(f.get(k)||'')]))}
+function batchDraft(){const f=new FormData($('#form')),draft=Object.fromEntries(['name','date','sourceType','doc','folder','productName','saveAddress','imageKind','imageUrl','notes'].map(k=>[k,String(f.get(k)||'')]));return applyBatchAddress(draft,db.batches.find(batch=>batch.id===edit?.id))}
 async function authorizeDrive(){
  const draft=batchDraft();driveFolder(draft.folder);if(!session)throw Error('请先登录 Google 账号再授权读取 Drive');
  sessionStorage.setItem(SOURCE_DRAFT,JSON.stringify({owner:session.user.id,draft,at:Date.now()}));
@@ -725,7 +756,8 @@ function renderFolderPreview(page=0){
 
 let lastAnalysisJob=null,lastAnalysisState='';
 function analysisTarget(){return raw.profiles.find(p=>p.user_id===session?.user.id)?.analysis_chat_url||''}
-function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">点击生产总览中的“分析需求”后，交接扩展会把文档链接和分析指令自动发送到此对话；新建或编辑批次时点“保存”不会发送。扩展需要在使用工作台的每台电脑上安装一次。分析完成后返回工作台，可自动同步最新需求统计；也可在生产总览点击“同步最新需求”。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a></div>'}
+function folderCreationTarget(){return session?.user.user_metadata?.[FOLDER_CHAT_METADATA_KEY]||analysisTarget()}
+function analysisSettings(){return '<div class="panel"><h3>需求分析对话</h3><label for="analysisTarget">ChatGPT 已有对话链接</label><input type="url" id="analysisTarget" value="'+esc(analysisTarget())+'" placeholder="https://chatgpt.com/…/c/…" style="width:100%;margin:10px 0"><p class="muted">点击生产总览中的“分析需求”后，交接扩展会把文档链接和分析指令自动发送到此对话；新建或编辑批次时点“保存”不会发送。扩展需要在使用工作台的每台电脑上安装一次。分析完成后返回工作台，可自动同步最新需求统计；也可在生产总览点击“同步最新需求”。</p>'+btn('save-analysis-target','保存分析对话')+' <a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载交接扩展</a>'+(folderCreationTarget()?'<p>文件夹创建对话：<a href="'+esc(chatTarget(folderCreationTarget()))+'" target="_blank" rel="noopener noreferrer">打开建夹对话 ↗</a></p>':'')+'</div>'}
 async function saveAnalysisTarget(){
  const target=chatTarget($('#analysisTarget').value);
  const {error}=await client.from('profiles').update({analysis_chat_url:target,updated_at:new Date().toISOString()}).eq('user_id',session.user.id);if(error)throw error;await loadCloud();msg('需求分析对话已保存到当前账号');
@@ -733,13 +765,29 @@ async function saveAnalysisTarget(){
 function analysisPanel(){
  let panel=$('#analysisHandoff');if(panel)return panel;
  panel=document.createElement('section');panel.id='analysisHandoff';panel.className='panel analysis-handoff';
- panel.innerHTML='<div class="row"><h3>需求分析交接</h3><button type="button" class="btn" id="closeAnalysis">收起</button></div><p id="analysisMessage" role="status" aria-live="polite"></p><textarea id="analysisMessageText" readonly aria-label="待发送的分析指令" rows="3"></textarea><div class="toolbar"><button type="button" class="btn" id="copyAnalysis">复制指令</button><a class="btn" id="openAnalysis" target="_blank" rel="noopener noreferrer">打开指定对话</a><a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载自动发送扩展</a></div>';
+ panel.innerHTML='<div class="row"><h3 id="analysisHandoffTitle">需求分析交接</h3><button type="button" class="btn" id="closeAnalysis">收起</button></div><p id="analysisMessage" role="status" aria-live="polite"></p><textarea id="analysisMessageText" readonly aria-label="待发送的指令" rows="3"></textarea><div class="toolbar"><button type="button" class="btn" id="copyAnalysis">复制指令</button><a class="btn" id="openAnalysis" target="_blank" rel="noopener noreferrer">打开指定对话</a><a class="btn" href="./etsy-chatgpt-bridge.zip" download>下载自动发送扩展</a></div>';
  document.body.append(panel);$('#closeAnalysis').onclick=()=>panel.hidden=true;
  $('#copyAnalysis').onclick=async()=>{try{await navigator.clipboard.writeText($('#analysisMessageText').value);msg('分析指令已复制')}catch{ $('#analysisMessageText').select();msg('请按复制快捷键复制选中的指令')}};
  return panel;
 }
+async function handoffFolderGeneration(batchId){
+ if(mode!=='cloud'||!session)throw Error('请先登录正式工作台后创建文件夹');
+ const ready=()=>{if(edit||hasPlanEdits()||hasFolderNameEdit(batchId)||syncingAnalysis||folderCreating||folderDeleting||Object.values(completionStates).some(state=>state.running)||Object.values(originalGenerationStates).some(state=>state.running))throw Error('请先保存原图、数量和文件夹名称，并等待当前操作完成')};
+ ready();const owner=session.user.id;await loadCloud();if(owner!==session?.user.id||mode!=='cloud'||cloudError)throw Error('账号或云端数据已变化，未发送文件夹创建指令');ready();
+ let batch=db.batches.find(record=>record.id===batchId);folderGenerationRequest(batch,owner,folderCreationTarget());
+ let root='';try{const destination=folderDestination(batch.doc);if(destination.provider==='drive'&&new URL(destination.url).origin==='https://drive.google.com')root=batch.doc.trim()}catch{}
+ if(root){await persist('batch',{...batch,saveAddress:root,originalTemplateUrl:root,sourceSummary:{...batch.sourceSummary,saveAddress:root,originalTemplateUrl:root}},true);if(owner!==session?.user.id||cloudError)throw Error('账号或云端数据已变化，未发送文件夹创建指令');batch=db.batches.find(record=>record.id===batchId);ready()}
+ const request=folderGenerationRequest(batch,owner,folderCreationTarget()),panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';$('#analysisHandoffTitle').textContent='文件夹创建交接';
+ sessionStorage.removeItem(FOLDER_CREATE_DRAFT);$('#folderAuthorization')?.remove();
+ $('#analysisMessageText').value=folderGenerationPrompt(request);$('#openAnalysis').href=request.target;$('#openAnalysis').hidden=false;$('#analysisMessage').textContent='正在连接扩展，将本批次最新文件夹名单发送到指定创建对话…';
+ msg('正在向指定 GPT 对话发送文件夹创建指令…');
+ try{
+  const result=await queueFolderGeneration({request,onJob:job=>{if(owner!==session?.user.id)throw Error('账号已变化，未发送文件夹创建指令');ready();assertFolderGenerationRequest(request,db.batches.find(record=>record.id===batchId),owner,folderCreationTarget());lastAnalysisJob=job}});lastAnalysisJob=result.job;
+  if(!lastAnalysisState){panel.hidden=!(!result.available||!result.accepted);$('#analysisMessage').textContent=!result.available?'未检测到交接扩展，建夹指令尚未发送；可复制指令并打开指定对话。':!result.accepted?'建夹交接未确认：'+result.error:'扩展已接收，正在打开指定对话并尝试发送；实际创建结果以 GPT 回读为准。';if(result.accepted)msg('建夹指令已交给扩展，实际创建结果请在 GPT 对话中查看')}
+ }catch(error){panel.hidden=false;$('#analysisMessage').textContent='文件夹创建指令尚未确认发送：'+error.message;throw error}
+}
 async function handoffDocument(record){
- const panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';msg('正在向指定 ChatGPT 对话发送分析指令…');
+ const panel=analysisPanel();panel.hidden=true;lastAnalysisJob=null;lastAnalysisState='';$('#analysisHandoffTitle').textContent='需求分析交接';msg('正在向指定 ChatGPT 对话发送分析指令…');
  try{
   const target=chatTarget(analysisTarget()),prompt=analysisPrompt(record.doc,{originalRequirement:originalRequirement(record),imageRequirement:getImageRequirement(record),saveAddress:record.saveAddress});
   $('#analysisMessageText').value=prompt;$('#openAnalysis').href=target;$('#openAnalysis').hidden=false;
@@ -752,10 +800,10 @@ async function handoffDocument(record){
 window.addEventListener('message',event=>{
  if(event.source!==window||event.origin!==location.origin||event.data?.channel!==BRIDGE_CHANNEL||event.data.type!=='STATUS'||event.data.id!==lastAnalysisJob?.id)return;
  const {state,error}=event.data;lastAnalysisState=state;
- const text=state==='sent'?'已确认：文档链接和“帮我分析需求”已发送到指定 ChatGPT 对话。':state==='clicked'?'已尝试发送，正在确认对话中的提交结果…':state==='waiting_login'?'等待登录：'+error:state==='error'?'未发送：'+error:state==='uncertain'?'发送状态待核对：'+error:'扩展正在处理交接…';
+ const folderJob=lastAnalysisJob.kind==='folder-generation',text=state==='sent'?(folderJob?'已确认：最新文件夹创建指令已发送；实际创建数量和链接以 GPT 回读为准。':'已确认：文档链接和“帮我分析需求”已发送到指定 ChatGPT 对话。'):state==='clicked'?'已尝试发送，正在确认对话中的提交结果…':state==='waiting_login'?'等待登录：'+error:state==='error'?'未发送：'+error:state==='uncertain'?'发送状态待核对：'+error:'扩展正在处理交接…';
  $('#analysisMessage').textContent=text;
  const problem=['waiting_login','error','uncertain'].includes(state);$('#analysisHandoff').hidden=!problem;
- if(state==='sent'){msg('需求已自动发送到指定 ChatGPT 对话');scheduleAnalysisSync(lastAnalysisJob.batchId)}else if(problem)msg(text);
+ if(state==='sent'){msg(folderJob?'文件夹创建指令已发送到指定 GPT 对话':'需求已自动发送到指定 ChatGPT 对话');if(!folderJob)scheduleAnalysisSync(lastAnalysisJob.batchId)}else if(problem)msg(text);
 });
 
 let bridgeConnected=null,bridgeProbeRunning=false,bridgePromptCompatible=true;
