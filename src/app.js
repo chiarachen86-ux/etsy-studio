@@ -12,7 +12,7 @@ import {originalRequirement} from './original-requirement.js';
 import {originalGenerationRequest,assertOriginalGenerationRequest} from './original-generation.js';
 import {renameFolder} from './folder-names.js';
 import {parseRequirementPlan,requirementPlanPayload,summaryTypes} from './analysis-summary.js';
-import {overviewPanel} from './dashboard.js';
+import {overviewPanel,originalProductionPanel} from './dashboard.js';
 import {BRIDGE_CHANNEL,chatTarget,analysisPrompt,queueAnalysis,queueOriginalGeneration,queueFolderGeneration,bridgePing,bridgeInfo,readLatestAnalysis} from './chat-handoff.js';
 import {today,batchDateName,driveFolder,driveMetadataScope,imageTypes,scanFolder,summarize,folderImport} from './batch-source.js';
 import {createClient} from '@supabase/supabase-js';
@@ -50,6 +50,7 @@ const folderCreationStates={};
 const completionStates={},completionAttempts=new Map();let completionResumeStarted=false,completionScheduled=false;
 const analysisSyncStates={};
 const originalGenerationStates={},originalJobs=new Map();
+let activeOriginalPanel=null;
 const folderDeletionStates={};let folderDeleting=false,folderDeleteResumeStarted=false;
 function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),6000)}
 const driveAuth=createDriveAuthStorage(sessionStorage),storage=driveAuth.storage;
@@ -71,14 +72,14 @@ function chrome(){
  document.querySelectorAll('#passwordLoginForm input,#passwordLoginForm button,#workbenchPasswordForm input,#workbenchPasswordForm button,[data-action="reset-workbench-password"]').forEach(node=>node.disabled=busy);
  for(const editor of document.querySelectorAll('[data-original-editor]')){const batchId=editor.dataset.batchId,locked=busy||completionStates[batchId]?.running||originalGenerationStates[batchId]?.running||folderDeletionStates[batchId]?.running;editor.querySelectorAll('textarea,input,button').forEach(node=>node.disabled=!!locked)}
 }
-function landing(message='登录后即可在不同设备使用同一份数据。'){$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+passwordLoginPanel();chrome()}
-function draw(){if(passwordRecovery.active(session)){$('#root').innerHTML=head('重设工作台密码','请为当前邮箱设置新的工作台密码。')+workbenchPasswordPanel(session.user.email,{recovery:true});chrome();return}if(mode==='cloud'||mode==='demo'){render();if(cloudError)$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
+function landing(message='登录后即可在不同设备使用同一份数据。'){activeOriginalPanel=null;$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+passwordLoginPanel();chrome()}
+function draw(){if(passwordRecovery.active(session)){$('#root').innerHTML=head('重设工作台密码','请为当前邮箱设置新的工作台密码。')+workbenchPasswordPanel(session.user.email,{recovery:true});chrome();return}if(mode==='cloud'||mode==='demo'){render();if(cloudError&&!$('#originalProductionModal'))$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
 function settings(){const cloud=mode==='cloud';return head('数据与设置',cloud?'当前账号的 Supabase 云端数据。':'当前浏览器的本地演示数据。')+'<div class="notice">'+(cloud?'刷新或切回页面时读取云端最新数据。备份不含登录凭证；恢复会作为新记录导入当前账号，原有数据会保留。回收站不会自动清理。':'演示数据不会自动上传。登录后可用 JSON 备份导入云端。')+'</div><div class="grid2"><div class="panel"><h3>导出 JSON 备份</h3><p class="muted">导出当前模式的业务数据，不包含密钥或会话。</p>'+btn('json','导出 JSON')+'</div><div class="panel"><h3>导出任务 CSV</h3>'+btn('csv','导出 CSV')+'</div><div class="panel"><h3>恢复 JSON 备份</h3><label for="restore">选择备份文件</label> <input type="file" id="restore" accept="application/json"></div>'+(!cloud?'<div class="panel"><h3>重置演示数据</h3>'+btn('reset','重置本地演示','danger')+'</div>':'<div class="panel"><h3>Drive 与质检</h3><p class="muted">Drive 图片文件夹可单独授权后按文件名统计；不会修改 Drive 文件。质检为人工记录。</p></div>')+(cloud?workbenchPasswordPanel(session.user.email)+analysisSettings():'')+'</div>'}
 function images(){return head('单张图片','记录每张图片的链接和状态；不上传图片文件到 Supabase。',btn('new-image','＋ 新增图片','primary'))+listToolbar('搜索图片或产品')+'<div class="tablewrap"><table><thead><tr><th>图片名称</th><th>产品</th><th>类型</th><th>状态</th><th>链接</th><th>操作</th></tr></thead><tbody>'+db.images.map(r=>'<tr data-search="'+esc((r.name+' '+pname(r.product)).toLowerCase())+'"><td>'+esc(r.name)+'</td><td>'+esc(pname(r.product))+'</td><td>'+esc(r.type)+'</td><td>'+pill(r.status)+'</td><td>'+(safeUrl(r.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(r.url))+'">打开图片 ↗</a>':'—')+'</td><td><button class="link" data-action="edit-image" data-id="'+esc(r.id)+'">编辑</button> <button class="link" data-action="review-image" data-id="'+esc(r.id)+'">质检</button> <button class="link" data-action="del" data-kind="images" data-id="'+esc(r.id)+'">删除</button></td></tr>').join('')+'</tbody></table></div>'}
 function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产品"}function bname(bid){return db.batches.find(b=>b.id===bid)?.name||"未关联批次"}function pill(s){let c=s==="已完成"||s==="通过"?"green":["待质检","待上传","待最终复核"].includes(s)?"amber":["返工中","已阻塞","返工"].includes(s)?"red":["制作中","进行中"].includes(s)?"blue":"";return '<span class="pill '+c+'">'+esc(s)+'</span>'}
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
 function btn(action,label,cls=""){return '<button class="btn '+cls+'" data-action="'+action+'">'+label+'</button>'}
-function render(){view='dashboard';$("#crumb").textContent='生产总览';document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view==='dashboard'));$("#root").innerHTML=dash();$("#side").classList.remove("open")}
+function render(){const originalModal=$('#originalProductionModal');originalModal?.remove();view='dashboard';$("#crumb").textContent='生产总览';document.querySelectorAll("#nav button").forEach(b=>b.classList.toggle("active",b.dataset.view==='dashboard'));$("#root").innerHTML=dash();$("#side").classList.remove("open");restoreOriginalProductionPanel(originalModal)}
 function dash(){return head("生产总览","欢迎回来，这里汇总你的产品图片生产进度。",btn("new-batch","＋ 新建批次","primary"))+'<div class="grid2 production-grid">'+overviewPanel(db,analysisSyncStates,folderCreationStates,completionStates,originalGenerationStates,folderDeletionStates)+'<section class="panel"><h3>待处理事项</h3>'+["待质检","返工中","待上传","待最终复核"].map(s=>'<div class="batch row"><span>'+s+'</span><b>'+db.tasks.filter(t=>t.status===s).length+'</b></div>').join("")+'</section></div>'}
 function listToolbar(ph){return '<div class="toolbar"><input id="search" placeholder="'+ph+'"></div>'}
 function batches(){return head("需求批次","批次操作已移至生产总览，可在那里分析需求、编辑和删除。",btn("new-batch","＋ 新建批次","primary"))+listToolbar("搜索批次名称")+'<div class="tablewrap"><table><thead><tr><th>批次名称</th><th>产品数</th><th>计划图片</th><th>来源</th><th>日期</th></tr></thead><tbody>'+db.batches.map(b=>'<tr data-search="'+esc(b.name.toLowerCase())+'"><td><b>'+esc(b.name)+'</b><br><span class="muted">'+esc(b.notes)+'</span></td><td>'+db.products.filter(p=>p.batch===b.id).length+'</td><td>'+db.tasks.filter(t=>db.products.some(p=>p.id===t.product&&p.batch===b.id)).reduce((s,t)=>s+ +t.planned,0)+'</td><td>'+esc(b.sourceType==='folder'?'图片文件夹':'需求文档')+'</td><td>'+esc(b.date)+'</td></tr>').join("")+'</tbody></table></div>'}
@@ -102,8 +103,8 @@ async function loadCloud(){
   raw=next;const loaded=toDb(raw);db={...loaded,batches:hydrateOriginalChat(loaded.batches.map(batch=>applyBatchAddress(batch,batch)),pickFixedOriginalChat(session.user,loaded.batches))};cloudError=false;
   for(const batch of db.batches)for(const job of batch.sourceSummary?.originalGenerationJobs||[])if(job?.id)originalJobs.set(job.id,{...originalJobs.get(job.id),...job,batchId:batch.id,owner});
   // A routine poll must not close navigation, clear search or interrupt a form.
-  if(changed&&!edit&&!hasPlanEdits()&&!hasPasswordEdits()&&!$('#overviewSettings')&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
- }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit&&!$('#overviewSettings'))draw()}throw e}
+  if(changed&&!edit&&!hasPlanEdits()&&!hasPasswordEdits()&&!$('#overviewSettings')&&!$('#originalProductionModal')&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
+ }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit&&!$('#overviewSettings')&&!$('#originalProductionModal'))draw()}throw e}
  finally{reading--;chrome();scheduleCompletionRefresh()}
 }
 async function refreshInBackground(){if(switchingAccount||passwordRecovery.hasIntent()||mode!=='cloud'||busy||reading||edit||hasPlanEdits()||hasPasswordEdits())return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
@@ -287,6 +288,27 @@ async function saveOriginalStage(batchId,{quiet=false}={}){
 $('#root').addEventListener('input',event=>{const editor=event.target.closest('[data-original-editor]');if(editor&&event.target.matches('[data-original-requirement],[data-original-template]')){editor.dataset.originalUnsaved='true';originalStageStatus(editor,'未保存')}});
 $('#root').addEventListener('submit',event=>{const editor=event.target;if(!editor.matches('[data-original-editor]'))return;event.preventDefault();if(!busy)run(()=>saveOriginalStage(editor.dataset.batchId))});
 function hasFolderNameEdit(batchId,key){return [...document.querySelectorAll('[data-folder-editor]')].some(editor=>editor.dataset.batchId===batchId&&(key===undefined||editor.dataset.folderKey===key)&&!!editor.querySelector('[data-folder-input]:not([hidden])'))}
+function originalPanelOwner(){return mode==='cloud'?session?.user.id:mode==='demo'?'demo':null}
+function assertOriginalPanelSelection(selection){if(!selection||originalPanelOwner()!==selection.owner||activeOriginalPanel?.owner!==selection.owner||activeOriginalPanel.batchId!==selection.batchId||activeOriginalPanel.folderKey!==selection.folderKey)throw Error('原图操作窗口已变化，请重新打开对应文件夹');originalProductionPanel(db.batches.find(record=>record.id===selection.batchId),selection.folderKey)}
+function restoreOriginalProductionPanel(previous){
+ const selection=activeOriginalPanel;if(!selection||selection.owner!==originalPanelOwner()||passwordRecovery.hasIntent()){activeOriginalPanel=null;return}
+ const batch=db.batches.find(record=>record.id===selection.batchId);let content;
+ try{content=originalProductionPanel(batch,selection.folderKey,{completionState:completionStates[selection.batchId],generationState:originalGenerationStates[selection.batchId],deletionState:folderDeletionStates[selection.batchId]})}catch{activeOriginalPanel=null;msg('该文件夹已不在最新需求中，请重新选择');return}
+ const modal=previous||document.createElement('section'),dirty=previous?.dataset.owner===selection.owner&&previous.dataset.batchId===selection.batchId&&previous.dataset.folderKey===selection.folderKey&&previous.querySelector('[data-original-editor]')?.dataset.originalUnsaved==='true';modal.id='originalProductionModal';modal.className='modal open';Object.assign(modal.dataset,selection);
+ if(!dirty)modal.innerHTML='<div class="dialog original-production-dialog" role="dialog" aria-modal="true" aria-labelledby="originalProductionTitle" style="width:min(1100px,100%)"><div class="row"><h2 id="originalProductionTitle">原图制作</h2><button type="button" class="btn" data-action="close-original-production">关闭</button></div>'+content+'</div>';
+ else{const current=document.createElement('div');current.innerHTML=content;for(const selector of ['[data-original-summary]','[data-original-folder-label]','[data-original-generation-status]']){const next=current.querySelector(selector),shown=modal.querySelector(selector);if(next&&shown)shown.innerHTML=next.innerHTML}}
+ modal.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();closeOriginalProduction()}};$('#root').append(modal);
+}
+function openOriginalProduction(batchId,folderKey){
+ if(edit||hasPlanEdits()||hasPasswordEdits()||hasFolderNameEdit(batchId)||document.querySelector('.modal.open'))throw Error('请先保存当前修改并关闭弹窗');
+ const batch=db.batches.find(record=>record.id===batchId);originalProductionPanel(batch,folderKey);
+ activeOriginalPanel={owner:originalPanelOwner(),batchId,folderKey};restoreOriginalProductionPanel();$('#originalProductionModal [data-action="close-original-production"]')?.focus();
+}
+function closeOriginalProduction(){
+ if(busy||hasPlanEdits()){msg('请先保存原图需求并等待当前操作完成，再关闭');return}
+ const selection=activeOriginalPanel;activeOriginalPanel=null;$('#originalProductionModal')?.remove();draw();
+ for(const button of document.querySelectorAll('[data-action="open-original-production"]'))if(button.dataset.id===selection?.batchId&&button.dataset.folderKey===selection?.folderKey){button.focus();break}
+}
 function redrawPlansWhenIdle(){setTimeout(()=>{if(!hasPlanEdits()&&!edit&&view==='dashboard')draw()},150)}
 $('#root').addEventListener('focusout',e=>{if(e.target.matches('[data-plan-input]'))redrawPlansWhenIdle()});
 $('#root').addEventListener('input',e=>{if(e.target.matches('[data-plan-input]')){e.target.setCustomValidity('');e.target.dataset.planUnsaved=String(e.target.value!==e.target.defaultValue)}});
@@ -319,7 +341,9 @@ $('#root').onclick=e=>{
  const a=b.dataset.action,i=b.dataset.id,col=b.dataset.kind;
  if(a==='reset-workbench-password'){requestWorkbenchPasswordReset();return}if(a==='leave-password-recovery'){passwordRecovery.finish();location.assign(siteUrl);return}
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
+ if(a==='close-original-production'){closeOriginalProduction();return}
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
+ if(a==='open-original-production'){try{openOriginalProduction(i,b.dataset.folderKey)}catch(error){msg(error.message)}return}
  if(a==='generate-original-prompt'){
   const batch=db.batches.find(record=>record.id===i),editor=originalStageEditor(i),prompt=originalTemplatePrompt(batch?.doc);if(!editor||!prompt){msg('请先在批次中填写 Google Drive 文件夹链接');return}editor.querySelector('[data-original-requirement]').value=prompt;editor.dataset.originalUnsaved='true';originalStageStatus(editor,'提示词已更新，请保存原图需求');return;
  }
@@ -328,7 +352,7 @@ $('#root').onclick=e=>{
  if(a==='confirm-create-folders'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存原图、数量和文件夹名称修改');return}run(()=>handoffFolderGeneration(i));return}
  if(a==='delete-folder'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存数量和文件夹名称修改');return}run(()=>prepareFolderDeletion(i,b.dataset.folderKey));return}
  if(a==='scan-completion'){if(hasFolderNameEdit(i)||hasPlanEdits()){msg('请先保存数量和文件夹名称修改');return}run(()=>refreshCompletion(i));return}
- if(['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){if(hasFolderNameEdit(i)||hasPlanEdits(true)){msg('请先保存数量和文件夹名称修改');return}run(()=>handoffOriginalGeneration(i,a==='generate-originals-pilot'?'pilot':'all',{resume:a==='resume-originals'}));return}
+ if(['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){if(hasFolderNameEdit(i)||hasPlanEdits(true)){msg('请先保存数量和文件夹名称修改');return}run(()=>handoffOriginalGeneration(i,a==='generate-originals-pilot'?'pilot':'all',{resume:a==='resume-originals',folderKey:a==='generate-originals-pilot'?b.dataset.folderKey:undefined}));return}
  if(['edit-folder-name','cancel-folder-name','confirm-folder-name'].includes(a)){
   const editor=b.closest('[data-folder-editor]');if(!editor)return;
   const input=editor.querySelector('[data-folder-input]');
@@ -641,12 +665,13 @@ async function saveOriginalGenerationJob(batchId,owner,entry){
  const summary={...batch.sourceSummary,originalGenerationJobs:[...jobs.filter(item=>item.id!==entry.id),{...previous,...entry}].slice(-30)};
  await apply([{table:'batches',action:'update',row:{id:batchId,source_summary:summary,updated_at:new Date().toISOString()}}]);
 }
-async function handoffOriginalGeneration(batchId,scope,{resume=false}={}){
+async function handoffOriginalGeneration(batchId,scope,{resume=false,folderKey}={}){
  if(mode!=='cloud'||!session)throw Error('请在正式工作台登录后制作并上传原图');
+ const owner=session.user.id,selection={...activeOriginalPanel};assertOriginalPanelSelection(selection);if(selection.batchId!==batchId||scope==='pilot'&&folderKey!==selection.folderKey)throw Error('请选择对应文件夹的原图操作');
  if(syncingAnalysis||folderCreating||folderDeleting||Object.values(completionStates).some(state=>state.running))throw Error('请先等待当前同步或统计完成');
- await saveOriginalStage(batchId,{quiet:true});if(hasOriginalEdits())throw Error('请先保存其他批次的原图需求');
- await loadCloud();
- const owner=session.user.id,batch=db.batches.find(b=>b.id===batchId),request=originalGenerationRequest(batch,{scope});
+ await saveOriginalStage(batchId,{quiet:true});assertOriginalPanelSelection(selection);if(hasOriginalEdits())throw Error('请先保存其他批次的原图需求');
+ await loadCloud();assertOriginalPanelSelection(selection);
+ const batch=db.batches.find(b=>b.id===batchId),request=originalGenerationRequest(batch,{scope,...(scope==='pilot'?{folderKey}:{})});
  if(request.items.some(item=>batch.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('有文件夹删除尚未同步完成，请先核对后再制作');
  const matching=(batch.sourceSummary.originalGenerationJobs||[]).filter(job=>job.signature===request.signature),pending=matching.find(job=>['preparing','queued','clicked','uncertain'].includes(job.state)||job.state==='sent'&&!resume);
  if(pending)throw Error('这项制作指令已发起但状态待核对，请先打开原图制作对话检查，避免重复发送');
@@ -654,11 +679,13 @@ async function handoffOriginalGeneration(batchId,scope,{resume=false}={}){
  const state=originalGenerationStates[batchId]={running:true,scope,target:request.target,message:'正在准备原图制作指令…'};draw();
  let jobId,queued=false;
  try{
+  assertOriginalPanelSelection(selection);
   assertOriginalGenerationRequest(request,db.batches.find(b=>b.id===batchId));
   const result=await queueOriginalGeneration({request,onJob:async job=>{
+   assertOriginalPanelSelection(selection);
    assertOriginalGenerationRequest(request,db.batches.find(b=>b.id===batchId));originalJobs.set(job.id,{...job,batchId,owner});jobId=job.id;state.jobId=job.id;
    await saveOriginalGenerationJob(batchId,owner,{id:jobId,signature:request.signature,scope,target:request.target,names:request.items.map(item=>item.name),state:'preparing',createdAt:new Date().toISOString()});
-   if(session?.user.id!==owner)throw Error('账号已变化，未发送制作指令');const current=db.batches.find(b=>b.id===batchId);assertOriginalGenerationRequest(request,current);if(request.items.some(item=>current.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('文件夹正在删除，未发送制作指令');
+   if(session?.user.id!==owner)throw Error('账号已变化，未发送制作指令');assertOriginalPanelSelection(selection);const current=db.batches.find(b=>b.id===batchId);assertOriginalGenerationRequest(request,current);if(request.items.some(item=>current.sourceSummary?.folderDeletionPending?.[item.key]))throw Error('文件夹正在删除，未发送制作指令');
   }});
   // The handoff helper reports queue receipt separately from actual generation.
   queued=!!result.accepted||state.state==='sent';
@@ -699,7 +726,7 @@ function batchFields(rec,defaults={}){
  const linkedField=(name,label,value,hidden)=>field(name,label,'text',value,true).replace('<div class="field full">','<div class="field full" id="linked-'+name+'"'+(hidden?' hidden':'' )+'>');
  return field('name','批次名称（自动生成）','text',rec?.name||batchDateName(date),true)+field('date','日期','date',date,true)+'<input type="hidden" id="field-sourceType" name="sourceType" value="document">'+
  '<div class="field full"><h3>1. 文件夹需求</h3><p class="muted">填写一个文件夹链接，自动用于需求读取、固定原图模板和文件保存。</p></div>'+field('doc','文件夹链接（需求、模板和保存位置）','url',doc,true)+'<p class="field full muted" id="sharedAddressHint"'+(address.shared&&address.sharedTemplate?'':' hidden')+'>原图模板和文件保存地址已使用上方同一个文件夹，无需重复填写。</p>'+
- '<p class="field full muted">原图提示词、模板和制作操作请在生产总览的“原图”板块完成。</p>'+
+ '<p class="field full muted">原图提示词、模板和制作操作请点击统计表中原图行的“制作操作”。</p>'+
  '<div class="field full"><h3>2. 图片需求</h3><p class="muted">用于分析场景图、尺寸图等其他图片；原图制作要求在生产总览设置，原图数量与其他图片在同一张表统计。</p></div>'+field('imageKind','图片需求来源','select',kind,true,[{value:'none',label:'暂不填写'},{value:'document',label:'图片需求文档'},{value:'folder-template',label:'图片模板文件夹（全部共用）'},{value:'folder',label:'图片文件夹（仅盘点已有图片）'}])+field('imageUrl',kind==='folder-template'?'共用图片模板链接':kind==='folder'?'图片文件夹链接':'图片需求文档链接','url',image.url||'',true)+
  linkedField('saveAddress','文件保存地址（独立地址）',address.saveAddress,address.shared||!doc&&!address.saveAddress)+field('notes','备注','textarea',rec?.notes||defaults.notes||'',true)+
  '<div class="field full"><span id="docBridgeInfo" class="notice"></span><p class="muted">保存仅保存资料；点击生产总览的“分析需求”后，将文件夹需求、原图制作需求和图片需求一起发送到指定 GPT 对话。</p></div>';
