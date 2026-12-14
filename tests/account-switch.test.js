@@ -74,7 +74,7 @@ function appHarness({bootstrap=false,upsert=async()=>({error:null})}={}){
  const context={
   URL,crypto:{randomUUID:()=> 'fresh-account-attempt'},siteUrl:'https://studio.invalid/',
   location:{href:'https://studio.invalid/?switch_account=1&folder_delete=old-operation',origin:'https://studio.invalid'},
-  switchAccountRequested:bootstrap,switchingAccount:bootstrap,authEventVersion:0,authTicket:0,epoch:0,authInitialized:false,originalChatSetup:'',configureOriginalChat:async()=>{},
+  switchAccountRequested:bootstrap,switchingAccount:bootstrap,authEventVersion:0,authTicket:0,epoch:0,authInitialized:false,originalChatSetup:'',configureOriginalChat:async()=>{},passwordRecovery:{flowType:'pkce',pending:()=>false,active:()=>false,hasIntent:()=>false,observe(){},finish(){}},
   session:null,mode:'loading',db:{batches:[{id:'old-batch'}]},raw:{old:true},edit:null,cloudError:false,
   SOURCE_DRAFT:draftKeys[0],FOLDER_CREATE_DRAFT:draftKeys[1],COMPLETION_DRAFT:draftKeys[2],FOLDER_DELETE_DRAFT:draftKeys[3],
   folderOAuthReturn:'old-operation',folderDeleteOAuthReturn:'old-operation',

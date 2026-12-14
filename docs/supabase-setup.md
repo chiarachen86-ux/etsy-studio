@@ -13,6 +13,14 @@
 
 会话仅在当前标签页 sessionStorage 中持久化；业务云端数据不缓存到演示 localStorage。导出只遍历业务表，排除用户归属标识和认证状态。导入会重新生成记录 ID，服务器强制当前账号归属。
 
+## 邮箱与工作台密码
+
+2026-12-14 已通过公开 Auth settings 接口只读确认 `external.email=true`。邮箱密码登录直接使用 Supabase `signInWithPassword`。现有 Google 账号先登录，在“数据与设置”中设置工作台密码；`updateUser({password})` 保留现有用户 ID，无需迁移业务数据或修改业务表。
+
+用户也可在登录页输入邮箱，点击“首次设置 / 忘记密码”接收设置邮件。密码重置返回同站 `?password_recovery=1`，沿用已允许的站点返回地址。邮件发送使用独立 implicit 客户端且不存会话；恢复页只接受 SDK 已验证的 recovery 事件，提交前后核对当前 owner 与登录状态版本。不会仅凭 URL 标记使用旧缓存账号改密。正常 Google 登录仍使用 PKCE。
+
+本次验证包含真实 SDK 的模拟请求、恢复状态与页面整合测试；没有向实际邮箱发送邮件，也没有输入或设置用户密码。公开 settings 不能证明邮件投递，SMTP 限额或投递错误会显示在登录页。
+
 数据库角色模拟与真实 Google 浏览器登录是两类验证，不能相互替代。验证当前状态请参阅 `docs/cloud-validation.md`。
 
 ## Drive 文件夹来源

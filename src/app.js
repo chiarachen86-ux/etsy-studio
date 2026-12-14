@@ -21,6 +21,9 @@ import {createDriveAuthStorage} from './drive-auth-storage.js';
 import {driveOAuthResumeState} from './drive-oauth-resume.js';
 import {googleAccountLoginOptions,switchGoogleAccount} from './account-switch.js';
 import {ORIGINAL_CHAT_METADATA_KEY,normalizeOriginalChat,pickFixedOriginalChat,hydrateOriginalChat,originalChatFromFragment} from './original-chat-settings.js';
+import {emailPasswordSignIn,sendPasswordReset,setWorkbenchPassword} from './password-auth.js';
+import {createPasswordRecoveryState} from './password-recovery.js';
+import {passwordLoginPanel,workbenchPasswordPanel} from './auth-views.js';
 import {tables,emptyTables,emptyDb,uuid,safeUrl,validate,toRow,toDb,tableFor,kindFor,recycleOps,purgeOps,backup,importOps} from './data.js';
 
 const KEY="etsyStudioMvp01",statuses=["待开始","制作中","待质检","返工中","待上传","待最终复核","已完成","已阻塞"],types=[...summaryTypes,'其他'];
@@ -34,6 +37,7 @@ const folderOAuthReturn=new URL(location.href).searchParams.get('folder_create')
 const completionOAuthReturn=new URL(location.href).searchParams.get('completion_scan');
 const folderDeleteOAuthReturn=new URL(location.href).searchParams.get('folder_delete');
 const switchAccountRequested=new URL(location.href).searchParams.get('switch_account')==='1';let switchingAccount=switchAccountRequested;
+const passwordRecovery=createPasswordRecoveryState(location.href);
 const ORIGINAL_CHAT_SETUP='etsyStudioOriginalChatSetupV1';let originalChatSetup='';
 try{originalChatSetup=originalChatFromFragment(new URL(location.href).hash)}catch{}
 if(new URLSearchParams(new URL(location.href).hash.slice(1)).has('original_chat')){const url=new URL(location.href),fragment=new URLSearchParams(url.hash.slice(1));fragment.delete('original_chat');url.hash=fragment.toString();history.replaceState(null,'',url.href)}
@@ -47,21 +51,23 @@ function msg(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clea
 const driveAuth=createDriveAuthStorage(sessionStorage),storage=driveAuth.storage;
 function clearDriveAccess(){driveAccess=null;driveAuth.clear()}
 function refreshDriveAccess(owner=session?.user.id){const access=driveAuth.getAccess(owner);driveAccess=access?{...(driveAccess?.owner===owner&&driveAccess.token===access.token?driveAccess:{}),...access}:null;return driveAccess}
-const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'pkce',persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
+const client=createClient(supabaseUrl,supabaseKey,{auth:{flowType:passwordRecovery.flowType,persistSession:true,storage,storageKey:'etsyStudioAuthV1',detectSessionInUrl:true}});
+const passwordMailClient=createClient(supabaseUrl,supabaseKey,{auth:{flowType:'implicit',persistSession:false,autoRefreshToken:false,storageKey:'etsyStudioPasswordMailV1',detectSessionInUrl:false}});
 function saveDemo(){localStorage.setItem(KEY,JSON.stringify(db))}
 function loadDemo(){try{const d=JSON.parse(localStorage.getItem(KEY));return d&&['batches','products','tasks','qa','trash'].every(k=>Array.isArray(d[k]))?{...emptyDb(),...d}:structuredClone({...sample,images:[]})}catch{return structuredClone({...sample,images:[]})}}
 function chrome(){
- $('#modeBanner').textContent=mode==='cloud'?'云端模式 · 当前账号的数据保存在 Supabase':mode==='demo'?'本地演示 · 数据只保存在本浏览器，不会自动上传':mode==='loading'?'正在连接 Supabase…':'登录 Google 账号使用云端工作台，也可查看本地演示';
+ $('#modeBanner').textContent=mode==='cloud'?'云端模式 · 当前账号的数据保存在 Supabase':mode==='demo'?'本地演示 · 数据只保存在本浏览器，不会自动上传':mode==='loading'?'正在连接 Supabase…':'使用邮箱和工作台密码登录，也可选择 Google 登录';
  $('.aside-foot').textContent=(mode==='cloud'?'云端工作台':'Etsy Studio')+' · v'+APP_VERSION;
  $('#appVersion').textContent='工作台 v'+APP_VERSION;$('#updateApp').disabled=busy||reading>0;
- $('#authButton').textContent=session?'退出登录':'Google 登录';$('#authButton').disabled=busy||reading>0;
- $('#switchAccount').hidden=!session;$('#switchAccount').disabled=busy||reading>0||switchingAccount;
- $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud';$('#refreshCloud').disabled=busy||reading>0;
+ $('#authButton').textContent=session?'退出登录':'账号登录';$('#authButton').disabled=busy||reading>0;
+ $('#switchAccount').hidden=!session||passwordRecovery.hasIntent();$('#switchAccount').disabled=busy||reading>0||switchingAccount;
+ $('#demoButton').hidden=!!session||mode==='demo';$('#demoButton').disabled=busy;$('#refreshCloud').hidden=mode!=='cloud'||passwordRecovery.hasIntent();$('#refreshCloud').disabled=busy||reading>0;
  $('#syncState').textContent=mode==='cloud'?(busy?'正在处理…':reading?'正在读取云端…':cloudError?'云端读取失败':session.user.email||'已登录'):mode==='demo'?'● 本地演示':'未登录';
+ document.querySelectorAll('#passwordLoginForm input,#passwordLoginForm button,#workbenchPasswordForm input,#workbenchPasswordForm button,[data-action="reset-workbench-password"]').forEach(node=>node.disabled=busy);
 }
-function landing(message='登录后即可在不同设备使用同一份数据。'){$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+'<div class="panel"><p>使用 Google 账号登录后，批次、产品、任务和质检记录会保存到云端。</p><p class="muted">本地演示保留在当前浏览器。登录不会自动上传演示记录，读取 Drive 文件夹时会单独申请只读文件信息权限。</p>'+btn('login','Google 登录','primary')+' '+btn('demo','查看本地演示')+'</div>';chrome()}
-function draw(){if(mode==='cloud'||mode==='demo'){render();if(cloudError)$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
-function settings(){const cloud=mode==='cloud';return head('数据与设置',cloud?'当前账号的 Supabase 云端数据。':'当前浏览器的本地演示数据。')+'<div class="notice">'+(cloud?'刷新或切回页面时读取云端最新数据。备份不含登录凭证；恢复会作为新记录导入当前账号，原有数据会保留。回收站不会自动清理。':'演示数据不会自动上传。登录后可用 JSON 备份导入云端。')+'</div><div class="grid2"><div class="panel"><h3>导出 JSON 备份</h3><p class="muted">导出当前模式的业务数据，不包含密钥或会话。</p>'+btn('json','导出 JSON')+'</div><div class="panel"><h3>导出任务 CSV</h3>'+btn('csv','导出 CSV')+'</div><div class="panel"><h3>恢复 JSON 备份</h3><label for="restore">选择备份文件</label> <input type="file" id="restore" accept="application/json"></div>'+(!cloud?'<div class="panel"><h3>重置演示数据</h3>'+btn('reset','重置本地演示','danger')+'</div>':'<div class="panel"><h3>Drive 与质检</h3><p class="muted">Drive 图片文件夹可单独授权后按文件名统计；不会修改 Drive 文件。质检为人工记录。</p></div>')+(cloud?analysisSettings():'')+'</div>'}
+function landing(message='登录后即可在不同设备使用同一份数据。'){$('#root').innerHTML=head('欢迎使用 Etsy Studio',esc(message))+passwordLoginPanel();chrome()}
+function draw(){if(passwordRecovery.active(session)){$('#root').innerHTML=head('重设工作台密码','请为当前邮箱设置新的工作台密码。')+workbenchPasswordPanel(session.user.email,{recovery:true});chrome();return}if(mode==='cloud'||mode==='demo'){render();if(cloudError)$('#root').innerHTML='<div class="errorbox">云端读取失败。请检查网络后刷新，当前不可编辑。 '+btn('retry','重试')+'</div>';chrome()}else landing()}
+function settings(){const cloud=mode==='cloud';return head('数据与设置',cloud?'当前账号的 Supabase 云端数据。':'当前浏览器的本地演示数据。')+'<div class="notice">'+(cloud?'刷新或切回页面时读取云端最新数据。备份不含登录凭证；恢复会作为新记录导入当前账号，原有数据会保留。回收站不会自动清理。':'演示数据不会自动上传。登录后可用 JSON 备份导入云端。')+'</div><div class="grid2"><div class="panel"><h3>导出 JSON 备份</h3><p class="muted">导出当前模式的业务数据，不包含密钥或会话。</p>'+btn('json','导出 JSON')+'</div><div class="panel"><h3>导出任务 CSV</h3>'+btn('csv','导出 CSV')+'</div><div class="panel"><h3>恢复 JSON 备份</h3><label for="restore">选择备份文件</label> <input type="file" id="restore" accept="application/json"></div>'+(!cloud?'<div class="panel"><h3>重置演示数据</h3>'+btn('reset','重置本地演示','danger')+'</div>':'<div class="panel"><h3>Drive 与质检</h3><p class="muted">Drive 图片文件夹可单独授权后按文件名统计；不会修改 Drive 文件。质检为人工记录。</p></div>')+(cloud?workbenchPasswordPanel(session.user.email)+analysisSettings():'')+'</div>'}
 function images(){return head('单张图片','记录每张图片的链接和状态；不上传图片文件到 Supabase。',btn('new-image','＋ 新增图片','primary'))+listToolbar('搜索图片或产品')+'<div class="tablewrap"><table><thead><tr><th>图片名称</th><th>产品</th><th>类型</th><th>状态</th><th>链接</th><th>操作</th></tr></thead><tbody>'+db.images.map(r=>'<tr data-search="'+esc((r.name+' '+pname(r.product)).toLowerCase())+'"><td>'+esc(r.name)+'</td><td>'+esc(pname(r.product))+'</td><td>'+esc(r.type)+'</td><td>'+pill(r.status)+'</td><td>'+(safeUrl(r.url)?'<a target="_blank" rel="noopener noreferrer" href="'+esc(safeUrl(r.url))+'">打开图片 ↗</a>':'—')+'</td><td><button class="link" data-action="edit-image" data-id="'+esc(r.id)+'">编辑</button> <button class="link" data-action="review-image" data-id="'+esc(r.id)+'">质检</button> <button class="link" data-action="del" data-kind="images" data-id="'+esc(r.id)+'">删除</button></td></tr>').join('')+'</tbody></table></div>'}
 function pname(pid){return db.products.find(p=>p.id===pid)?.name||"未关联产品"}function bname(bid){return db.batches.find(b=>b.id===bid)?.name||"未关联批次"}function pill(s){let c=s==="已完成"||s==="通过"?"green":["待质检","待上传","待最终复核"].includes(s)?"amber":["返工中","已阻塞","返工"].includes(s)?"red":["制作中","进行中"].includes(s)?"blue":"";return '<span class="pill '+c+'">'+esc(s)+'</span>'}
 function head(t,d,button=""){return '<div class="head"><div><h1>'+t+'</h1><p>'+d+'</p></div>'+button+'</div>'}
@@ -78,6 +84,7 @@ function field(name,label,type="text",value="",full=false,options=[]){let contro
 function openForm(kind,rec=null,defaults={}){const availableTypes=[...new Set([...types,...db.tasks.map(t=>t.type),...db.images.map(t=>t.type)])];edit={kind,id:rec?.id};let v=k=>rec?.[k]??defaults[k]??"",f="";if(kind==="batch")f=batchFields(rec,defaults);if(kind==="product")f=field("batch","所属批次","select",v("batch"),true,db.batches.map(x=>({value:x.id,label:x.name})))+field("name","产品名称","text",v("name"))+field("type","产品类型","text",v("type"))+field("folder","产品 Drive 文件夹","url",v("folder"),true)+field("source","参考素材链接","url",v("source"),true)+field("notes","设计要求","textarea",v("notes"),true);if(kind==="task")f=field("product","所属产品","select",v("product"),true,db.products.map(x=>({value:x.id,label:x.name})))+field("type","图片类型","select",v("type"),false,availableTypes.map(x=>({value:x,label:x})))+field("planned","计划数量","number",v("planned")===""?1:v("planned"))+field("done","完成数量","number",v("done")||0)+field("status","状态","select",v("status")||"待开始",false,statuses.map(x=>({value:x,label:x})))+field("skill","对应 Skill","text",v("skill"),true)+field("output","输出文件夹","url",v("output"),true)+field("notes","制作要求","textarea",v("notes"),true);if(kind==="image")f=field("product","所属产品","select",v("product"),true,db.products.map(x=>({value:x.id,label:x.name})))+field("name","图片名称","text",v("name"))+field("type","图片类型","select",v("type")||"其他",false,availableTypes.map(x=>({value:x,label:x})))+field("task","关联图片任务（可选）","select",v("task"),true,db.tasks.map(t=>({value:t.id,label:pname(t.product)+" · "+t.type})))+field("url","Drive 图片链接","url",v("url"),true)+field("status","图片状态","select",v("status")||"待检查",false,["待检查","制作中","待质检","返工中","已完成"].map(x=>({value:x,label:x})));if(kind==="qa")f=field("product","所属产品","select",v("product"),true,db.products.map(x=>({value:x.id,label:x.name})))+field("name","图片名称","text",v("name"))+field("type","图片类型","select",v("type"),false,availableTypes.map(x=>({value:x,label:x})))+field("url","Drive 图片链接","url",v("url"),true)+field("result","质检结果","select",v("result")||"待检查",false,["待检查","通过","返工"].map(x=>({value:x,label:x})))+field("rework","返工次数","number",v("rework")||0)+field("issues","问题描述","textarea",v("issues"),true);$("#formTitle").textContent=(rec?"编辑":"新增")+({batch:"批次",product:"产品",task:"图片任务",qa:"质检记录",image:"单张图片"}[kind]);$("#fields").innerHTML=f;if(kind==="batch")setupBatchForm(rec);$("#modal").classList.add("open")}
 
 async function loadCloud(){
+ if(passwordRecovery.hasIntent())return;
  const ticket=++epoch,owner=session?.user.id;if(!owner)return;
  const next=emptyTables();reading++;chrome();
  try{
@@ -89,11 +96,11 @@ async function loadCloud(){
   raw=next;const loaded=toDb(raw);db={...loaded,batches:hydrateOriginalChat(loaded.batches,pickFixedOriginalChat(session.user,loaded.batches))};cloudError=false;
   for(const batch of db.batches)for(const job of batch.sourceSummary?.originalGenerationJobs||[])if(job?.id)originalJobs.set(job.id,{...originalJobs.get(job.id),...job,batchId:batch.id,owner});
   // A routine poll must not close navigation, clear search or interrupt a form.
-  if(changed&&!edit&&!hasPlanEdits()&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
+  if(changed&&!edit&&!hasPlanEdits()&&!hasPasswordEdits()&&!$('#side').classList.contains('open')&&!$('#search')?.value)draw();
  }catch(e){if(ticket===epoch&&owner===session?.user.id){cloudError=true;if(!edit)draw()}throw e}
  finally{reading--;chrome();scheduleCompletionRefresh()}
 }
-async function refreshInBackground(){if(switchingAccount||mode!=='cloud'||busy||reading||edit||hasPlanEdits())return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
+async function refreshInBackground(){if(switchingAccount||passwordRecovery.hasIntent()||mode!=='cloud'||busy||reading||edit||hasPlanEdits()||hasPasswordEdits())return;try{await loadCloud()}catch{msg('读取云端失败，请检查网络后刷新')}}
 async function run(fn){if(busy)return;refreshDriveAccess();busy=true;chrome();document.querySelectorAll('#form button').forEach(b=>b.disabled=true);try{await fn()}catch(e){console.error('Etsy Studio operation failed:',e?.code||e?.name||'error');msg('操作未完成：'+(e.message||'请检查网络后重试'))}finally{busy=false;document.querySelectorAll('#form button').forEach(b=>b.disabled=false);chrome()}}
 async function apply(operations){
  if(mode!=='cloud'||!session||cloudError)throw Error('请先登录并刷新云端数据');
@@ -162,8 +169,35 @@ async function purge(items){
 }
 async function login(){
  if(location.origin!==new URL(siteUrl).origin){msg('本地预览仅用于演示。请到正式网站测试 Google 登录。');return;}
+ if(passwordRecovery.flowType==='implicit'){location.assign(siteUrl);return}
  const {error}=await client.auth.signInWithOAuth(googleAccountLoginOptions(siteUrl));if(error)throw error;
 }
+function hasPasswordEdits(){return [...document.querySelectorAll('#workbenchPasswordForm input[type="password"]')].some(input=>!!input.value)}
+function credentialStatus(selector,message,error=false){const node=$(selector);if(node){node.textContent=message;node.classList.toggle('error',error)}}
+function credentialTask(selector,task){
+ if(busy)return;credentialStatus(selector,'');
+ run(async()=>{try{if(location.origin!==new URL(siteUrl).origin)throw Error('请在正式工作台使用邮箱密码登录');await task()}catch(error){credentialStatus(selector,error.message||'操作未完成，请重试',true)}finally{document.querySelectorAll('#passwordLoginForm input[type="password"],#workbenchPasswordForm input[type="password"]').forEach(input=>input.value='')}});
+}
+function requestWorkbenchPasswordReset(){
+ const input=$('#loginEmail');if(!input||!input.reportValidity())return;const email=input.value;
+ credentialTask('#loginMessage',async()=>{const redirect=new URL(siteUrl);redirect.searchParams.set('password_recovery','1');await sendPasswordReset(passwordMailClient.auth,{email,redirectTo:redirect.href});credentialStatus('#loginMessage','如果该邮箱已开通工作台账号，请查收密码设置邮件，也请检查垃圾邮件。')});
+}
+$('#root').addEventListener('submit',event=>{
+ const form=event.target;if(!['passwordLoginForm','workbenchPasswordForm'].includes(form.id))return;event.preventDefault();if(busy)return;
+ if(form.id==='passwordLoginForm'){
+  const email=form.querySelector('[name="email"]').value,password=form.querySelector('[name="password"]').value;
+  credentialTask('#loginMessage',async()=>{const {error}=await client.auth.signOut({scope:'local'});if(error)throw Error('原账号退出未完成，请刷新后重试');await clearSignedOutState();if($('#loginEmail'))$('#loginEmail').value=email;await emailPasswordSignIn(client.auth,{email,password});if(passwordRecovery.flowType==='implicit')location.assign(siteUrl)});return;
+ }
+ const owner=session?.user.id,ticket=authTicket,recovery=passwordRecovery.active(session),password=form.querySelector('[name="password"]').value,confirmation=form.querySelector('[name="confirmation"]').value;
+ credentialTask('#passwordMessage',async()=>{
+  if(!owner||mode!=='cloud'||passwordRecovery.hasIntent()&&!recovery)throw Error('请先验证当前账号或重新打开密码设置邮件');
+  const {data,error}=await client.auth.getSession();if(error||data.session?.user.id!==owner||session?.user.id!==owner||ticket!==authTicket)throw Error('登录账号已变化，请重新登录后设置密码');
+  await setWorkbenchPassword(client.auth,{password,confirmation});
+  if(session?.user.id!==owner||ticket!==authTicket)throw Error('登录账号已变化，请重新登录核对');
+  if(recovery){passwordRecovery.finish();location.assign(siteUrl);return}
+  credentialStatus('#passwordMessage','工作台密码已保存，下次可直接使用邮箱和密码登录。');
+ });
+});
 async function configureOriginalChat(next,ticket){
  let pending;try{pending=JSON.parse(sessionStorage.getItem(ORIGINAL_CHAT_SETUP)||'null')}catch{}
  const callback=new URL(location.href).searchParams.get('account_switch'),now=Date.now();
@@ -178,6 +212,7 @@ async function configureOriginalChat(next,ticket){
  });
 }
 async function clearSignedOutState(){
+ passwordRecovery.finish();
  ++authEventVersion;clearDriveAccess();for(const key of [SOURCE_DRAFT,FOLDER_CREATE_DRAFT,COMPLETION_DRAFT,FOLDER_DELETE_DRAFT])sessionStorage.removeItem(key);
  sessionStorage.removeItem('etsyStudioOriginalChatSetupV1');
  for(const kind of [...driveResumeWaits.keys()])clearDriveResumeWait(kind);clearTimeout(authorizedWorkRetry);authorizedWorkRetry=null;
@@ -190,22 +225,23 @@ async function switchAccount(){
  const redirect=new URL(siteUrl),attempt=crypto.randomUUID();redirect.searchParams.set('account_switch',attempt);
  try{await switchGoogleAccount(client.auth,{redirectTo:redirect.href,reset:async()=>{await clearSignedOutState();if(originalChatSetup)sessionStorage.setItem(ORIGINAL_CHAT_SETUP,JSON.stringify({target:originalChatSetup,attempt,at:Date.now()}))}})}catch(error){switchingAccount=false;draw();throw error}
 }
-$('#switchAccount').onclick=()=>{if(edit||hasPlanEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('请先保存当前修改并关闭弹窗，再切换账号');return}run(switchAccount)};
+$('#switchAccount').onclick=()=>{if(edit||hasPlanEdits()||hasPasswordEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('请先保存当前修改并关闭弹窗，再切换账号');return}run(switchAccount)};
 $('#authButton').onclick=()=>run(async()=>{
- if(!session)return login();
+ if(!session){landing();$('#loginEmail')?.focus();return}
  if(!confirm('退出当前账号？云端记录会保留。'))return;
  const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;
  await clearSignedOutState();
+ if(passwordRecovery.flowType==='implicit')location.assign(siteUrl);
 });
 function enterDemo(){if(session)return;mode='demo';db=loadDemo();draw()}
 $('#demoButton').onclick=enterDemo;
 $('#refreshCloud').onclick=()=>run(async()=>{try{await loadCloud();msg('已读取云端最新数据')}catch(e){cloudError=true;draw();throw e}});
 $('#updateApp').onclick=()=>{
- if(busy||reading||edit||hasPlanEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('请先完成当前操作或关闭弹窗，再更新工作台');return}
+ if(busy||reading||edit||hasPlanEdits()||hasPasswordEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('请先完成当前操作或关闭弹窗，再更新工作台');return}
  run(async()=>{
   let release=RELEASE_ID;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
   try{const url=new URL('version.json',siteUrl);url.searchParams.set('_check',String(Date.now()));const response=await fetch(url.href,{cache:'no-store',signal:controller.signal});if(response.ok)release=checkedRelease(await response.json()).release}catch{}finally{clearTimeout(timer)}
-  if(reading||edit||hasPlanEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('检测到尚未完成的操作，请先保存或关闭弹窗，再更新');return}
+  if(reading||edit||hasPlanEdits()||hasPasswordEdits()||syncingAnalysis||folderCreating||folderDeleting||document.querySelector('.modal.open')){msg('检测到尚未完成的操作，请先保存或关闭弹窗，再更新');return}
   location.assign(appUpdateUrl(location.href,siteUrl,release));
  });
 };
@@ -246,6 +282,7 @@ async function flushPlanSaves(){
 $('#root').onclick=e=>{
  const b=e.target.closest('[data-action]');if(!b||busy)return;
  const a=b.dataset.action,i=b.dataset.id,col=b.dataset.kind;
+ if(a==='reset-workbench-password'){requestWorkbenchPasswordReset();return}if(a==='leave-password-recovery'){passwordRecovery.finish();location.assign(siteUrl);return}
  if(a==='login'){run(login);return}if(a==='demo'){enterDemo();return}if(a==='retry'){ $('#refreshCloud').click();return }
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
  if(a==='confirm-create-folders'){const batch=db.batches.find(r=>r.id===i);if(!batch)return;if(hasFolderNameEdit(i)){msg('请先确认所有文件夹名称修改');return}run(()=>performFolderCreation(folderBatchRequest(batch,session?.user.id)));return}
@@ -296,6 +333,11 @@ function download(name,text,type){const a=document.createElement('a'),u=URL.crea
 let authTicket=0,authInitialized=false,authEventVersion=0;
 async function setSession(next){
  if(switchingAccount&&next)return;
+ if(passwordRecovery.pending()&&next){landing('密码设置链接尚未通过验证，请重新打开邮件中的链接，或重新发送密码设置邮件。');return}
+ if(passwordRecovery.active(next)){
+  const same=session?.user.id===next.user.id&&mode==='cloud';if(!same){++authTicket;++epoch;db=emptyDb();raw=emptyTables();edit=null;$('#modal').classList.remove('open')}
+  session=next;mode='cloud';cloudError=false;clearDriveAccess();if(same)chrome();else draw();return;
+ }
  const owner=next?.user.id;if(owner&&session?.user.id&&owner!==session.user.id&&!driveAuth.getAccess(owner))clearDriveAccess();refreshDriveAccess(owner);
  if(driveAccess)for(const [key,callback] of [[FOLDER_CREATE_DRAFT,folderOAuthReturn],[FOLDER_DELETE_DRAFT,folderDeleteOAuthReturn]]){let pending;try{pending=JSON.parse(sessionStorage.getItem(key)||'null')}catch{}if(matchingFolderAuthorization(pending,owner,callback))driveAccess.createScope=pending.scope;}
  if(next?.user.id===session?.user.id&&mode==='cloud'){session=next;chrome();resumeAuthorizedWork();return}
@@ -305,7 +347,7 @@ async function setSession(next){
  mode='cloud';cloudError=true;$('#root').innerHTML='<div class="panel">正在读取当前账号的云端数据…</div>';chrome();
  try{await configureOriginalChat(next,ticket);if(ticket!==authTicket)return;await loadCloud();if(ticket!==authTicket)return;const {error}=await client.from('profiles').upsert({user_id:next.user.id,display_name:next.user.user_metadata.full_name||'',avatar_url:next.user.user_metadata.avatar_url||'',updated_at:new Date().toISOString()},{onConflict:'user_id'});if(ticket!==authTicket||next.user.id!==session?.user.id)return;if(error)msg('已登录，但个人资料保存失败：'+error.message);resumeAuthorizedWork()}catch(e){if(ticket===authTicket){cloudError=true;draw();msg('云端连接失败：'+e.message)}}
 }
-client.auth.onAuthStateChange((event,next)=>{const version=++authEventVersion;if(switchingAccount&&next)return;if(event==='SIGNED_OUT')clearDriveAccess();else driveAuth.capture(next);setTimeout(()=>{if(version===authEventVersion)setSession(next)},0)});
+client.auth.onAuthStateChange((event,next)=>{const version=++authEventVersion;if(switchingAccount&&next)return;passwordRecovery.observe(event,next);if(event==='SIGNED_OUT'||event==='PASSWORD_RECOVERY')clearDriveAccess();else driveAuth.capture(next);setTimeout(()=>{if(version===authEventVersion)setSession(next)},0)});
 window.addEventListener('focus',refreshInBackground);
 setInterval(()=>{if(document.visibilityState==='visible')refreshInBackground()},30000);
 landing();
@@ -345,7 +387,7 @@ function waitForDriveCredential(kind,resume,fallback){
 }
 function clearOAuthQuery(name,expected){const url=new URL(location.href);if(url.searchParams.get(name)===expected){url.searchParams.delete(name);history.replaceState(null,'',url.href)}}
 function resumeAuthorizedWork(){
- if(switchingAccount||!authInitialized||mode!=='cloud'||cloudError)return;refreshDriveAccess();
+ if(switchingAccount||passwordRecovery.hasIntent()||!authInitialized||mode!=='cloud'||cloudError)return;refreshDriveAccess();
  if(reading||busy){if(!authorizedWorkRetry)authorizedWorkRetry=setTimeout(()=>{authorizedWorkRetry=null;resumeAuthorizedWork()},200);return}
  if(folderDeleteOAuthReturn){resumeFolderDeletion();return}if(completionOAuthReturn){resumeCompletionScan();return}if(folderOAuthReturn){resumeFolderCreation();return}resumeBatchDraft();
 }
@@ -547,7 +589,7 @@ async function refreshCompletion(batchId,{quiet=false}={}){
  }finally{state.running=false;if(owner===session?.user.id&&mode!=='signedout'){if(!hasPlanEdits()&&!edit)draw();else redrawPlansWhenIdle()}}
 }
 function scheduleCompletionRefresh(){
- if(completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderDeleteOAuthReturn&&!folderDeleteResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!driveAccess||driveAccess.owner!==session?.user.id)return;
+ if(passwordRecovery.hasIntent()||completionScheduled||completionOAuthReturn&&!completionResumeStarted||folderDeleteOAuthReturn&&!folderDeleteResumeStarted||folderOAuthReturn&&!folderResumeStarted&&sessionStorage.getItem(FOLDER_CREATE_DRAFT)||mode!=='cloud'||cloudError||!driveAccess||driveAccess.owner!==session?.user.id)return;
  completionScheduled=true;setTimeout(()=>{
   completionScheduled=false;if(mode!=='cloud'||cloudError||busy||reading||edit||hasPlanEdits()||syncingAnalysis||view!=='dashboard'||document.visibilityState!=='visible')return;
   const batch=db.batches.find(b=>{if(hasFolderNameEdit(b.id)||completionStates[b.id]?.running||Date.now()-(completionAttempts.get(b.id)||0)<60000)return false;try{return completionRequest(b).destination.provider==='drive'}catch{return false}});
