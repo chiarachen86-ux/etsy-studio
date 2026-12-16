@@ -432,7 +432,8 @@ $('#root').onclick=e=>{
  if(a==='generate-original-prompt'){
   const batch=db.batches.find(record=>record.id===i),editor=originalStageEditor(i),prompt=originalTemplatePrompt(batch?.doc);if(!editor||!prompt){msg('请先在批次中填写 Google Drive 文件夹链接');return}editor.querySelector('[data-original-requirement]').value=prompt;editor.dataset.originalUnsaved='true';originalStageStatus(editor,'提示词已更新，请保存原图需求');return;
  }
- if(a==='copy-original-prompt'){const value=originalStageEditor(i)?.querySelector('[data-original-requirement]')?.value;if(!value?.trim()){msg('请先生成或填写原图提示词');return}run(async()=>{await navigator.clipboard.writeText(value);msg('已复制原图提示词')});return}
+ if(a==='copy-original-prompt'){const value=b.closest('[data-original-stage]')?.querySelector('[data-original-instruction]')?.value;if(value)run(async()=>{await navigator.clipboard.writeText(value);msg('已复制指令')});return}
+ if(a==='copy-original-rules'){const value=originalStageEditor(i)?.querySelector('[data-original-requirement]')?.value;if(!value?.trim()){msg('请先生成或填写原图提示词');return}run(async()=>{await navigator.clipboard.writeText(value);msg('已复制原图提示词')});return}
  if(hasOriginalEdits()&&!['generate-originals-pilot','generate-originals-all','resume-originals'].includes(a)){msg('请先保存原图需求，再执行其他操作');return}
  if(a==='confirm-create-folders'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存原图、数量和文件夹名称修改');return}run(()=>handoffFolderGeneration(i));return}
  if(a==='delete-folder'){if(hasPlanEdits()||hasFolderNameEdit(i)){msg('请先保存数量和文件夹名称修改');return}run(()=>prepareFolderDeletion(i,b.dataset.folderKey));return}

@@ -121,3 +121,17 @@ test('merged shared-template rows are descending and their unique quantities equ
  }
  assert.equal(summed,52);assert.match(html,/52 张计划/);assert.match(html,/本批次 52 张计划（含原图）/);assert.doesNotMatch(html,/74 张计划|data-original-group/);
 });
+
+test('original copy uses the current batch folder and selected quantity',()=>{
+ const batch=data().batches[0];
+ const prompt=()=>originalProductionPanel(batch,'name:A').split('data-original-instruction')[1].split('</textarea>')[0];
+ assert.ok(prompt().includes('自动上传至{'+batch.saveAddress+'}'));
+ for(const id of ['firstFolder1234','secondFolder5678']){
+  batch.doc='https://drive.google.com/drive/folders/'+id;
+  batch.sourceSummary.folderPlanOverrides={'name:A':{原图:16}};
+  assert.ok(prompt().includes('帮我制作新的{16}张原图。生成完成后，自动上传至{'+batch.doc+'}中对应的文件夹内。上传完成后核对文件数量，并反馈实际上传结果。'));
+ }
+ batch.doc='';
+ batch.saveAddress='';
+ assert.match(originalProductionPanel(batch,'name:A'),/data-action="copy-original-prompt" disabled/);
+});
