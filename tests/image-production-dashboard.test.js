@@ -22,8 +22,12 @@ test('every image type opens a folder-specific instruction with a conversation l
  batch.originalGenerationTarget=target;
  for(const type of summaryTypes.filter(type=>type!=='原图')){
   const html=imageProductionPanel(batch,'name:B',type);
-  assert.ok(html.includes('本次只制作「'+type+'」'));
-  assert.ok(html.includes('自动上传至{'+batch.saveAddress+'}中「B」'));
+  if(type==='风格选择图'){
+   assert.match(html,/data-image-instruction readonly rows="1"[^>]*>调用说明图复制skill<\/textarea>/);
+  }else{
+   assert.ok(html.includes('本次只制作「'+type+'」'));
+   assert.ok(html.includes('自动上传至{'+batch.saveAddress+'}中「B」'));
+  }
   assert.ok(html.includes('href="'+target+'">打开指定对话'));
   assert.match(html,/data-action="copy-image-instruction">复制指令/);
   if(type==='场景图')assert.match(html,/新的\{8\}张场景图/);

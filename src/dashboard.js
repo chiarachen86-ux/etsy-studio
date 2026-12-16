@@ -39,14 +39,15 @@ function imageInstructionPanel(batch,selected,type,planned,templateUrl,target){
  const source=childUrl||destination;
  const template=templateUrl||destination;
  const skill=type==='品种选择图'?'「品种选择图」Skill（create-pet-breed-choices）':'「全套图」Skill（replace-pet-air-freshener-suite）';
- const instruction=`请调用${skill}，本次只制作「${type}」。以{${template||'模板待填写'}}为模板，原图文件在{${source||'请填写文件夹链接'}}${childUrl ? '内的原图目录' : '中「'+name+'」对应的原图目录'}，帮我制作新的{${number(planned)}}张${type}。生成完成后，自动上传至{${destination||'请填写文件夹链接'}}中「${name}」对应的文件夹内。上传完成后核对文件数量，并反馈实际上传结果。`;
+ const shortPrompt=type==='风格选择图';
+ const instruction=shortPrompt?'调用说明图复制skill':`请调用${skill}，本次只制作「${type}」。以{${template||'模板待填写'}}为模板，原图文件在{${source||'请填写文件夹链接'}}${childUrl ? '内的原图目录' : '中「'+name+'」对应的原图目录'}，帮我制作新的{${number(planned)}}张${type}。生成完成后，自动上传至{${destination||'请填写文件夹链接'}}中「${name}」对应的文件夹内。上传完成后核对文件数量，并反馈实际上传结果。`;
  const id='image-instruction-'+batch.id+'-'+type;
  const open=target
   ? '<a class="btn" target="_blank" rel="noopener noreferrer" href="'+esc(target)+'">打开指定对话</a>'
   : '<button type="button" class="btn" disabled title="请先配置制作对话">打开指定对话</button>';
  return '<div data-image-instruction-panel><label for="'+esc(id)+'">'+esc(type)+'制作需求</label>'+
-  '<textarea id="'+esc(id)+'" data-image-instruction readonly rows="5" style="width:100%;box-sizing:border-box">'+esc(instruction)+'</textarea>'+
-  '<div class="actions"><button type="button" class="btn" data-action="copy-image-instruction"'+(destination?'':' disabled title="请先填写批次的 Google Drive 文件夹链接"')+'>复制指令</button>'+open+'</div></div>';
+  '<textarea id="'+esc(id)+'" data-image-instruction readonly rows="'+(shortPrompt?1:5)+'" style="width:100%;box-sizing:border-box">'+esc(instruction)+'</textarea>'+
+  '<div class="actions"><button type="button" class="btn" data-action="copy-image-instruction"'+(shortPrompt||destination?'':' disabled title="请先填写批次的 Google Drive 文件夹链接"')+'>复制指令</button>'+open+'</div></div>';
 }
 
 export function originalProductionPanel(b,selectedFolderKey,{completionState={},generationState={},deletionState={}}={}){
