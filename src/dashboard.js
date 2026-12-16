@@ -38,7 +38,8 @@ function imageInstructionPanel(batch,selected,type,planned,templateUrl,target){
  const childUrl=progress?.url||child?.url;
  const source=childUrl||destination;
  const template=templateUrl||destination;
- const instruction=`请调用「全套图」Skill（replace-pet-air-freshener-suite），本次只制作「${type}」。以{${template||'模板待填写'}}为模板，原图文件在{${source||'请填写文件夹链接'}}${childUrl ? '内的原图目录' : '中「'+name+'」对应的原图目录'}，帮我制作新的{${number(planned)}}张${type}。生成完成后，自动上传至{${destination||'请填写文件夹链接'}}中「${name}」对应的文件夹内。上传完成后核对文件数量，并反馈实际上传结果。`;
+ const skill=type==='品种选择图'?'「品种选择图」Skill（create-pet-breed-choices）':'「全套图」Skill（replace-pet-air-freshener-suite）';
+ const instruction=`请调用${skill}，本次只制作「${type}」。以{${template||'模板待填写'}}为模板，原图文件在{${source||'请填写文件夹链接'}}${childUrl ? '内的原图目录' : '中「'+name+'」对应的原图目录'}，帮我制作新的{${number(planned)}}张${type}。生成完成后，自动上传至{${destination||'请填写文件夹链接'}}中「${name}」对应的文件夹内。上传完成后核对文件数量，并反馈实际上传结果。`;
  const id='image-instruction-'+batch.id+'-'+type;
  const open=target
   ? '<a class="btn" target="_blank" rel="noopener noreferrer" href="'+esc(target)+'">打开指定对话</a>'
