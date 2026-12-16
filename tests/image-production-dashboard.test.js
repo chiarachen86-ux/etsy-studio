@@ -17,19 +17,20 @@ function records(){
  return {batches:[batch],products:[],tasks:[]};
 }
 
-test('only the first folder exposes compact production actions for the supported image types',()=>{
- const html=overviewPanel(records());
- assert.equal((html.match(/data-action="open-original-production"/g)||[]).length,1);
- assert.equal((html.match(/data-action="open-image-production"/g)||[]).length,IMAGE_PRODUCTION_TYPES.length);
- for(const imageType of IMAGE_PRODUCTION_TYPES)for(const name of ['A']){
-  assert.ok(html.includes('data-action="open-image-production" data-id="batch" data-folder-key="name:'+name+'" data-image-type="'+imageType+'" aria-label="打开 '+name+' 的'+imageType+'制作操作">制作</button>'));
+test('every image type opens a folder-specific instruction with a conversation link',()=>{
+ const batch=records().batches[0];
+ batch.originalGenerationTarget=target;
+ for(const type of summaryTypes.filter(type=>type!=='原图')){
+  const html=imageProductionPanel(batch,'name:B',type);
+  assert.ok(html.includes('本次只制作「'+type+'」'));
+  assert.ok(html.includes('自动上传至{'+batch.saveAddress+'}中「B」'));
+  assert.ok(html.includes('href="'+target+'">打开指定对话'));
+  assert.match(html,/data-action="copy-image-instruction">复制指令/);
+  if(type==='场景图')assert.match(html,/新的\{8\}张场景图/);
  }
- assert.doesNotMatch(html,/data-action="open-(?:original|image)-production"[^>]*data-folder-key="name:B"/);
- assert.doesNotMatch(html,/data-image-stage|data-image-editor|generate-image-pilot/);
- assert.doesNotMatch(html,/data-action="open-image-production"[^>]*data-image-type="(?:原图|包装图)"/);
 });
 
-test('any number of folder tables keeps one action per type on each batch first folder',()=>{
+test('any number of folder tables keeps one action per type on every folder',()=>{
  const data=records(),first=data.batches[0];
  for(const name of ['C','D']){
   first.sourceSummary.analysis.folders.push({name});
@@ -40,9 +41,11 @@ test('any number of folder tables keeps one action per type on each batch first 
  for(const folder of [...second.sourceSummary.analysis.folders,...second.sourceSummary.analysis.groups])folder.name='Second '+folder.name;
  data.batches.push(second);
  const html=overviewPanel(data),actions=[...html.matchAll(/data-action="open-(original|image)-production" data-id="([^"]+)" data-folder-key="([^"]+)"(?: data-image-type="([^"]+)")?/g)].map(([,kind,batchId,key,type])=>({batchId,key,type:kind==='original'?'原图':type}));
- assert.equal(actions.length,(IMAGE_PRODUCTION_TYPES.length+1)*2);
- for(const [batchId,key] of [['batch','name:A'],['second','name:Second A']])for(const type of ['原图',...IMAGE_PRODUCTION_TYPES]){
-  assert.deepEqual(actions.filter(action=>action.batchId===batchId&&action.type===type),[{batchId,key,type}]);
+ assert.equal(actions.length,summaryTypes.length*8);
+ for(const batch of data.batches)for(const folder of batch.sourceSummary.analysis.folders){
+  const key='name:'+folder.name;
+  const types=actions.filter(action=>action.batchId===batch.id&&action.key===key).map(action=>action.type);
+  assert.deepEqual(types.sort(),[...summaryTypes].sort());
  }
  assert.equal((html.match(/data-plan-editor /g)||[]).length,8);
  assert.equal((html.match(/<th>完成进度<\/th>/g)||[]).length,8);

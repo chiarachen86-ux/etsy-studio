@@ -370,7 +370,7 @@ function restoreImageProductionPanel(previous){
  const modal=previous||document.createElement('section'),dirty=previous&&['owner','batchId','folderKey','imageType'].every(key=>previous.dataset[key]===selection[key])&&previous.querySelector('[data-image-editor]')?.dataset.imageUnsaved==='true';
  modal.id='imageProductionModal';modal.className='modal open';Object.assign(modal.dataset,selection);
  if(!dirty)modal.innerHTML='<div class="dialog image-production-dialog" role="dialog" aria-modal="true" aria-labelledby="imageProductionTitle" style="width:min(1100px,100%)"><div class="row"><h2 id="imageProductionTitle">'+esc(selection.imageType)+'制作</h2><button type="button" class="btn" data-action="close-image-production">关闭</button></div>'+content+'</div>';
- else{const current=document.createElement('div');current.innerHTML=content;for(const selector of ['[data-image-summary]','[data-image-folder-label]','[data-image-generation-status]']){const next=current.querySelector(selector),shown=modal.querySelector(selector);if(next&&shown)shown.innerHTML=next.innerHTML}}
+ else{const current=document.createElement('div');current.innerHTML=content;for(const selector of ['[data-image-summary]','[data-image-folder-label]','[data-image-generation-status]','[data-image-instruction-panel]']){const next=current.querySelector(selector),shown=modal.querySelector(selector);if(next&&shown)shown.innerHTML=next.innerHTML}}
  modal.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();closeImageProduction()}};$('#root').append(modal);
 }
 function openImageProduction(batchId,folderKey,imageType){
@@ -422,6 +422,11 @@ $('#root').onclick=e=>{
  if(mode!=='cloud'&&mode!=='demo')return;if(cloudError)return;
  if(a==='open-original-production'){try{openOriginalProduction(i,b.dataset.folderKey)}catch(error){msg(error.message)}return}
  if(a==='open-image-production'){try{openImageProduction(i,b.dataset.folderKey,b.dataset.imageType)}catch(error){msg(error.message)}return}
+ if(a==='copy-image-instruction'){
+  const value=b.closest('[data-image-stage]')?.querySelector('[data-image-instruction]')?.value;
+  if(value)run(async()=>{await navigator.clipboard.writeText(value);msg('已复制指令')});
+  return;
+ }
  if(a==='generate-image-prompt'){
   const type=b.dataset.imageType,batch=db.batches.find(record=>record.id===i),editor=imageStageEditor(i,type),link=editor?.querySelector('[data-image-template]')?.value||imageProductionSettings(batch,type).templateUrl,prompt=imageTemplatePrompt(link,type);
   if(!editor||!prompt){msg('请先填写该类型的 Google Drive 模板文件夹链接');return}editor.querySelector('[data-image-requirement]').value=prompt;editor.dataset.imageUnsaved='true';imageStageStatus(editor,'提示词已更新，请保存需求');return;

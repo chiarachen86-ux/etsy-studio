@@ -10,13 +10,13 @@ function data({source='A 需要4张原图；B需要6张原图。',pending=false}
  const b={id:'batch',name:'12.13.26',doc:'https://docs.google.com/document/d/names/edit',date:'2026-12-13',saveAddress:'https://drive.google.com/drive/folders/output',originalRequirement:source,sourceSummary:{analysis,originalRequirement:source}};
  return {batches:[b],products:[],tasks:[]};
 }
-test('original production opens from one action in the first folder table without an inline editor',()=>{
+test('original production opens from each folder table without an inline editor',()=>{
  const html=overviewPanel(data());
  assert.doesNotMatch(html,/data-original-stage|data-original-editor|generate-originals-pilot/);
  assert.equal((html.match(/<th>内容操作<\/th>/g)||[]).length,2);
- assert.equal((html.match(/data-action="open-original-production"/g)||[]).length,1);
+ assert.equal((html.match(/data-action="open-original-production"/g)||[]).length,2);
  assert.match(html,/data-action="open-original-production" data-id="batch" data-folder-key="name:A"/);
- assert.doesNotMatch(html,/data-action="open-original-production" data-id="batch" data-folder-key="name:B"/);
+ assert.match(html,/data-action="open-original-production" data-id="batch" data-folder-key="name:B"/);
  assert.doesNotMatch(html,/data-original-group /);
  assert.equal((html.match(/data-plan-editor /g)||[]).length,2);
  assert.equal((html.match(/data-type="原图"/g)||[]).length,2);
